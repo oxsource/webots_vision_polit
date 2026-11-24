@@ -75,7 +75,8 @@
 | 车辆控制 | `Car`（继承 `AckermannVehicle`）配合 `vehicle.Driver`：`setSteeringAngle(rad, 正=右)`、`setCruisingSpeed(m/s)` |
 | 车辆设备 | 驱动电机 `left_front_wheel` / `right_front_wheel` / `left_rear_wheel` / `right_rear_wheel`；前轮转向电机 `left_steer` / `right_steer`；各轮 `*_sensor`、`*_brake` |
 | JPEG 开销 | 320×240 编码 0.81 ms / 解码 0.49 ms；640×480 1.66 / 1.32 ms；1280×720 4.95 / 4.16 ms（随机噪声图，属最坏情况） |
-| 依赖下载 | R2025a 安装包内除模板外未附带 `.proto` 源文件，样例世界通过 `EXTERNPROTO` 指向官方 URL；首次打开需联网（之后走缓存） |
+| 依赖下载 | R2025a 安装包内除模板外未附带 `.proto` 源文件，样例世界通过 `EXTERNPROTO` 指向官方 URL；首次打开需联网（之后走缓存）。本 demo 已将车辆依赖本地化 |
+| M0 链路实测 | 640×480 @20 Hz：server 处理 p50 ≈0.7–1.1 ms / p95 ≈1.0–1.5 ms，RTT 0.9–1.6 ms；杀 server 后约 1 s 内降级停车；server 重启或晚启动均可重连 |
 
 ### 3.3 重要工程事实与约束
 
@@ -85,6 +86,7 @@
 4. **Python 版本**：当前 CV 基线无需 PyTorch，仿真控制器与 server 都可用系统 Python 3.14（已验证 numpy/cv2 可用）。若后续引入学习模型，再单独建 3.11/3.12 venv 训练并导出 ONNX。
 5. **fast 模式不是实时**：算法评估用 `--mode=realtime`；`--mode=fast` 仅用于批量采数、回归和快速冒烟。
 6. **R2025a 项目结构**：world 需放在项目根目录的 `worlds/` 下，项目根需有 `webots.yaml`；否则 Webots 找不到 `controllers/`，会静默改用 `<generic>` 控制器（实测踩过）。`client/` 必须按此结构组织。
+7. **速度单位边界**：`vehicle.Driver.setCruisingSpeed()` / `getCurrentSpeed()` 使用 **km/h**，协议、server 与所有算法统一使用 **m/s**；client 必须在边界做 `×3.6` / `÷3.6`（已由 `client/controllers/autopilot/units.py` 与单测锁定）。
 
 ### 3.4 主要风险
 
@@ -138,34 +140,35 @@ client 内：相机与底盘状态进入控制器，控制器编码后经 TCP �
 one/
 ├── client/
 │   ├── webots.yaml                   # R2025a 项目标记（必需）
-│   ├── worlds/
-│   │   └── track.wbt                 # 自建平路环道（首期）
-│   ├── protos/
-│   │   ├── webots/                   # 本地化的 Car/AckermannVehicle 等依赖
-│   │   └── VisionCar.proto           # 继承 Car，挂相机/GPS/IMU
-│   ├── controllers/
-│   │   ├── autopilot/                # 主控制器：采样 + 通信 + 执行
-│   │   └── evaluator/                # Supervisor：真值记录与评测（与主控制器隔离）
-│   ├── config/
-│   │   └── client.yaml               # 相机/车辆/服务器地址
-│   └── README.md                     # 启动方式
+│   ├── worlds/track.wbt              # M0 直道；M1 换成封闭环道
+│   ├── protos/                       # 本地化的车辆依赖
+│   │   ├── AckermannVehicle.proto
+│   │   ├── Car.proto
+│   │   ├── VehicleWheel.proto        # tireAppearance 改为纯 PBR，去掉贴图依赖
+│   │   ├── VehicleLights.proto
+│   │   └── VisionCar.proto           # 继承 Car，挂相机/GPS/IMU/Gyro
+│   ├── controllers/autopilot/
+│   │   ├── autopilot.py              # 采样 + 通信 + Driver 执行 + 降级
+│   │   └── protocol.py               # 与服务端一致的帧编解码
+│   └── config/client.json
 ├── server/
+│   ├── config.json
 │   ├── src/
 │   │   ├── main.py                   # TCP 服务入口
-│   │   ├── protocol.py               # 帧编解码（与 client 保持同版本）
-│   │   ├── pipeline.py               # 感知→决策→控制
-│   │   ├── perception/lanes.py       # 传统车道检测
-│   │   ├── policy/pure_pursuit.py    # 横向控制
-│   │   ├── policy/speed.py           # 纵向限速
-│   │   ├── safety.py                 # 看门狗/置信度/限幅
-│   │   └── config.yaml
-│   ├── tests/
-│   ├── tools/replay.py               # 离线回放
+│   │   ├── protocol.py
+│   │   ├── pipeline.py               # M0 直通；M1 接感知/控制
+│   │   ├── safety.py
+│   │   ├── teleop.py                 # 终端命令遥控
+│   │   ├── logger.py                 # JSONL/预览图/指标
+│   │   ├── perception/lanes.py       # M1
+│   │   └── policy/pure_pursuit.py    # M1
+│   ├── tests/                        # 协议/一致性/限幅/管线
+│   ├── tools/replay.py               # M1
 │   └── requirements.txt
 ├── docs/
 │   ├── design.md                     # 本文
-│   └── protocol.md                   # 后续可拆分协议细节
-└── README.md
+│   └── prototypes/camera_smoke/      # 最小相机冒烟工程
+└── README.md                         # 运行说明
 ```
 
 > 说明：`protocol.py` 首期可在两端各放一份（字段与魔数版本一致），由单测保证一致；后续可抽成独立小型包。
@@ -185,7 +188,7 @@ one/
 
 ### 5.1 场景
 
-首期自建一条**平路封闭环道**，不依赖 Road PROTO：
+首期自建一条**平路封闭环道**，不依赖 Road PROTO（M0 先用 80 m 直道验证链路，M1 再换成下面的环道）：
 
 - 地面：200 m × 120 m 薄 `Box`，深灰沥青色。
 - 车道：单车道，宽 3.5–4.0 m；左右实线 + 中央虚线，用略高于地面（1–2 mm）的白色细 `Box` 拼接，避免 z-fighting。
@@ -210,15 +213,24 @@ one/
 | `maxVelocity` | 30 m/s | demo 远低于此值 |
 | `supervisor` | `FALSE` | 控制车不需要真值权限 |
 | 质量 | ≈ 900 kg | 自定义 `physics` |
-| 相机 | 640×480，`fieldOfView` 1.2，`near` 0.1，`far` 100 | 前保险杠上方，略向下俯视 5–8°；首期关闭 `noise` 与 `motionBlur`，鲁棒性测试再打开 |
+| 相机 | 640×480，`fieldOfView` 1.2，`near` 0.1，`far` 120 | 车头前保险杠上方，约 0.20 rad 低头；首期关闭 `noise` 与 `motionBlur`，鲁棒性测试再打开 |
 | 其他传感器 | GPS、InertialUnit、四轮 PositionSensor | 速度闭环与日志；不参与横向控制 |
 
-相机安装（已验证坐标约定）：
+相机安装（已按 R2025a 实测校准）：
 
 ```text
-translation 1.05 0 0.95
-rotation    0 1 0 0.10      # 绕 Y 轴正向小幅低头
-name        "camera"
+Pose {
+  translation 3.2 0 0.9
+  rotation    0 1 0 0.20       # 实测：绕 +Y 正角度为低头
+  children [ Camera {
+    name "camera"
+    width 640
+    height 480
+    fieldOfView 1.2
+    near 0.1
+    far 120
+  } ]
+}
 ```
 
 - 车辆前向为 +X、左侧为 +Y、上为 +Z。
@@ -272,7 +284,8 @@ while driver.step() != -1:                                  # basicTimeStep = 10
 
     # 防御性限幅，即使 server 出错也不会打满方向盘
     driver.setSteeringAngle(float(np.clip(cmd.steer, -0.6, 0.6)))
-    driver.setCruisingSpeed(max(0.0, min(cmd.speed, 15.0)))
+    # 协议/算法用 m/s，Webots Driver 用 km/h
+    driver.setCruisingSpeed(mps_to_kmh(max(0.0, min(cmd.speed, 15.0))))
     driver.setBrakeIntensity(float(np.clip(cmd.brake, 0.0, 1.0)))
 ```
 
@@ -317,7 +330,7 @@ while driver.step() != -1:                                  # basicTimeStep = 10
 偏移  长度  字段
 0     4     magic = "VAW1"（ASCII）
 4     2     version（首期 1）
-6     2     type（1=hello, 2=frame, 3=control, 4=reset, 5=error）
+6     2     type（1=hello, 2=frame, 3=control, 4=reset, 5=error, 6=hello_ack）
 8     4     seq（请求自增；响应回填同一 seq）
 12    4     header_len（JSON UTF-8 字节数，大端）
 16    4     payload_len（二进制负载字节数，大端）
@@ -376,7 +389,7 @@ while driver.step() != -1:                                  # basicTimeStep = 10
 ```
 
 - `steer`：rad，**正=右**（Webots 约定）。
-- `speed`：m/s，目标巡航速度。
+- `speed`：m/s，目标巡航速度。注意 `vehicle.Driver` 内部用 km/h，client 负责换算。
 - `brake`：0–1，仅安全/急停使用，正常由 `setCruisingSpeed` 闭环。
 - `mode`：`auto` / `degraded` / `stop`。
 
@@ -545,7 +558,7 @@ Stanley（备选）：
 
 ### 8.5 纵向控制
 
-首期直接用 `Driver.setCruisingSpeed()`，由 Webots 车辆库完成油门/换挡/制动闭环，server 只给目标速度：
+首期直接用 `Driver.setCruisingSpeed()`，由 Webots 车辆库完成油门/换挡/制动闭环，server 只给目标速度（client 在调用前把 m/s 换算成 km/h）：
 
 ```text
 v_target = min(v_cruise, sqrt(a_y_max / max(|κ|, 1e-3)))
@@ -588,23 +601,27 @@ v_target = rate_limit(v_target, ±2.0 m/s²)
 
 | 阶段 | 内容 | 交付 | 验收 | 估算 |
 | --- | --- | --- | --- | --- |
-| M0 | 骨架、协议、视频直通、键盘/固定指令遥控、断连急停 | 可运行的 client+server 最小闭环 | server 能看到实时画面；遥控可开可停；杀 server 能停车 | 0.5–1 天 |
+| M0（已完成） | 骨架、协议、视频直通、键盘/固定指令遥控、断连急停 | 可运行的 client+server 最小闭环 | server 能看到实时画面；遥控可开可停；杀 server 能停车 | 0.5–1 天 |
 | M1 | 自建环道 + VisionCar + 车道检测 + Pure Pursuit | 视觉闭环 | 3 圈不越界，速度 5 m/s | 2–3 天 |
 | M2 | 曲率限速、状态滤波、回放、评测、安全门控 | 可评测 demo | 10 圈，8 m/s，p95 横向误差 ≤ 0.3 m，p95 时延 ≤ 50 ms | 1–2 天 |
 
 学习阶段不在当前排期；触发条件与候选路径见 8.6。
 
-## 10. 下一步（M0）
+## 10. M0 落地与下一步
 
-决策已锁定为传统 CV + 自建环道 + 640×480。M0 只验证链路，不做感知算法：
+M0 已完成（2026-11-24），交付：
 
-1. 建立 `client/` Webots 项目：`webots.yaml`、`worlds/track.wbt`、`protos/VisionCar.proto`、`controllers/autopilot/`、`config/client.yaml`。
-2. 建立 `server/`：`main.py`（TCP 8765）、`protocol.py`、`pipeline.py`（直通：收到帧返回固定/键盘指令）、`safety.py`。
-3. 打通 640×480 @20 Hz 的取图 → JPEG → TCP → 回指令 → `vehicle.Driver` 执行。
-4. 验收：server 端能持续看到画面；指令可起步/停车；杀掉 server 后 1 s 内停车；重连成功。
-5. 记录首帧时延、p50/p95、CPU 占用，作为 M1 的基线。
+- `client/`：R2025a 项目结构、`VisionCar`、本地化车辆 proto、`track.wbt` 直道、20 Hz autopilot 控制器、断连降级与自动重连。
+- `server/`：长度前缀 TCP 协议、hello 握手、teleop（终端 `start/stop/speed/steer`）、限幅与安全门控、`control.jsonl` / `latest.jpg` / `metrics.json`、可选 OpenCV 预览。
+- 两端 `protocol.py` 由单测强制保持一致；`server/tests` 共 11 个用例（含速度单位换算）。
+- 实机（本机）结果：640×480 @20 Hz，server 处理 p50 ≈0.7–1.1 ms / p95 ≈1.0–1.5 ms，RTT 0.9–1.6 ms；2 m/s 稳定行驶；转向 +0.1 rad 时实测横摆角速度约 -0.076 rad/s，与 `v·tan(δ)/L` 的 0.077 rad/s 一致；杀 server 后约 1 s 内从 `degraded` 到 `stop`；server 晚启动/重启均可重连。
 
-M0 完成后再进入 M1（环道 + VisionCar + 车道检测 + Pure Pursuit）。
+M1 下一步：
+
+1. 把 80 m 直道替换为封闭环道，并输出可复用的中心线几何（供评测算横向误差）。
+2. 实现 `perception/lanes.py`：ROI + HSV/Sobel + IPM + 滑窗多项式拟合，输出 `e/ψ/κ/confidence`。
+3. 实现 `policy/pure_pursuit.py`，接入现有 `pipeline.py` 与安全层；保留 teleop 作为调试/接管模式。
+4. 加入状态滤波、曲率限速与回放工具，开始闭环指标采集。
 
 ## 附录 A：最小验证记录（2026-11-24）
 

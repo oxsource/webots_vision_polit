@@ -1,0 +1,215 @@
+#VRML_SIM R2025a utf8
+# M0 straight test lane. M1 will replace this with the closed loop.
+EXTERNPROTO "../protos/VisionCar.proto"
+
+WorldInfo {
+  basicTimeStep 10
+  title "Vision Autopilot - M0 straight lane"
+}
+
+Viewpoint {
+  position -35 14 6
+  orientation 1 0 0 -1.15
+}
+
+Background {
+  skyColor [ 0.55 0.75 1 ]
+}
+
+DirectionalLight {
+  direction -0.3 0.4 -1
+  intensity 2
+}
+
+Solid {
+  name "ground"
+  translation 0 0 -0.1
+  boundingObject Box { size 200 120 0.2 }
+  children [
+    Shape {
+      appearance Appearance { material Material { diffuseColor 0.28 0.30 0.28 } }
+      geometry Box { size 200 120 0.2 }
+    }
+  ]
+}
+
+# Left boundary
+Solid {
+  name "lane_left_0"
+  translation -35 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_left_1"
+  translation -25 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_left_2"
+  translation -15 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_left_3"
+  translation -5 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_left_4"
+  translation 5 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_left_5"
+  translation 15 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_left_6"
+  translation 25 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_left_7"
+  translation 35 1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+
+# Right boundary
+Solid {
+  name "lane_right_0"
+  translation -35 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_right_1"
+  translation -25 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_right_2"
+  translation -15 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_right_3"
+  translation -5 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_right_4"
+  translation 5 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_right_5"
+  translation 15 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_right_6"
+  translation 25 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+Solid {
+  name "lane_right_7"
+  translation 35 -1.875 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 10 0.15 0.02 } } ]
+}
+
+# Center dashed line
+Solid {
+  name "center_0"
+  translation -39 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_1"
+  translation -33 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_2"
+  translation -27 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_3"
+  translation -21 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_4"
+  translation -15 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_5"
+  translation -9 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_6"
+  translation -3 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_7"
+  translation 3 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_8"
+  translation 9 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_9"
+  translation 15 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_10"
+  translation 21 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_11"
+  translation 27 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_12"
+  translation 33 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+Solid {
+  name "center_13"
+  translation 39 0 0.011
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.9 } } geometry Box { size 3 0.12 0.02 } } ]
+}
+
+# Start line
+Solid {
+  name "start_line"
+  translation -30 0 0.012
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.35 } } geometry Box { size 0.25 3.75 0.02 } } ]
+}
+
+# End barrier
+Solid {
+  name "end_barrier"
+  translation 45 0 0.6
+  boundingObject Box { size 0.4 6 1.2 }
+  children [
+    Shape {
+      appearance Appearance { material Material { diffuseColor 0.85 0.45 0.1 emissiveColor 0.25 0.12 0.02 } }
+      geometry Box { size 0.4 6 1.2 }
+    }
+  ]
+}
+
+VisionCar {
+  translation -35 0 0.4
+  controller "autopilot"
+}

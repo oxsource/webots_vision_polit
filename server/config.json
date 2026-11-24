@@ -1,0 +1,12 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "max_speed": 15.0,
+  "speed_limit": 8.0,
+  "max_steer": 0.6,
+  "start_speed": 0.0,
+  "display": false,
+  "save_preview": true,
+  "preview_every": 5,
+  "artifacts_dir": "artifacts"
+}

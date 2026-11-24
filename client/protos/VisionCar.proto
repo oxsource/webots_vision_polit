@@ -1,0 +1,105 @@
+#VRML_SIM R2025a utf8
+# VisionCar: Ackermann vehicle used by the vision autopilot demo.
+# Inherits Car (and therefore AckermannVehicle) so that vehicle.Driver works.
+# Camera looks along +X (car forward); image left corresponds to +Y (car left).
+EXTERNPROTO "Car.proto"
+EXTERNPROTO "VehicleWheel.proto"
+
+PROTO VisionCar [
+  field SFVec3f    translation     0 0 0.4
+  field SFRotation rotation        0 0 1 0
+  field SFString   name            "vision_car"
+  field SFString   controller      "autopilot"
+  field MFString   controllerArgs  []
+  field SFBool     supervisor      FALSE
+]
+{
+  Car {
+    translation IS translation
+    rotation IS rotation
+    name IS name
+    model "vision car"
+    controller IS controller
+    controllerArgs IS controllerArgs
+    supervisor IS supervisor
+    synchronization TRUE
+    window "<generic>"
+    wheelbase 2.6
+    trackFront 1.55
+    trackRear 1.55
+    minSteeringAngle -0.6
+    maxSteeringAngle 0.6
+    type "propulsion"
+    time0To100 8
+    maxVelocity 30
+    brakeCoefficient 700
+    extensionSlot [
+      Pose {
+        translation 1.35 0 0.55
+        children [
+          Shape {
+            appearance Appearance { material Material { diffuseColor 0.12 0.22 0.5 } }
+            geometry Box { size 3.4 1.5 0.6 }
+          }
+        ]
+      }
+      Pose {
+        translation 1.0 0 1.05
+        children [
+          Shape {
+            appearance Appearance { material Material { diffuseColor 0.07 0.1 0.2 } }
+            geometry Box { size 1.4 1.35 0.5 }
+          }
+        ]
+      }
+      Pose {
+        translation 3.2 0 0.9
+        rotation 0 1 0 0.20
+        children [
+          Camera {
+            name "camera"
+            width 640
+            height 480
+            fieldOfView 1.2
+            near 0.1
+            far 120
+          }
+        ]
+      }
+      GPS { name "gps" }
+      InertialUnit { name "inertial unit" }
+      Gyro { name "gyro" }
+    ]
+    wheelFrontRight VehicleWheel {
+      name "front right wheel"
+      physics Physics { density -1 mass 15 }
+    }
+    wheelFrontLeft VehicleWheel {
+      name "front left wheel"
+      wheelSide TRUE
+      physics Physics { density -1 mass 15 }
+    }
+    wheelRearRight VehicleWheel {
+      name "rear right wheel"
+      physics Physics { density -1 mass 15 }
+    }
+    wheelRearLeft VehicleWheel {
+      name "rear left wheel"
+      wheelSide TRUE
+      physics Physics { density -1 mass 15 }
+    }
+    boundingObject Group {
+      children [
+        Pose {
+          translation 1.35 0 0.55
+          children [ Box { size 3.4 1.5 0.6 } ]
+        }
+      ]
+    }
+    physics Physics {
+      density -1
+      mass 900
+      centerOfMass [ 1.35 0 0.55 ]
+    }
+  }
+}
