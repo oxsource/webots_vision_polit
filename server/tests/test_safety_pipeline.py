@@ -108,6 +108,42 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(control.mode, "stop")
         self.assertEqual(control.debug["reason"], "lane_lost")
 
+    def test_lane_geometry_drift_stops(self):
+        obs = LaneObservation(valid=True, confidence=0.9, psi=1.0,
+                              rear_offset=0.0,
+                              debug={"sides": "both"})
+        pipeline = make_pipeline(StubDetector(obs), StubController())
+        teleop = TeleopCommand(speed=5.0, mode="auto")
+        frames = [np.full((480, 640, 3), i, np.uint8) for i in range(3)]
+        first = pipeline.step(frames[0], {"sim_time": 0.0, "v": 3.0}, teleop)
+        self.assertEqual(first.mode, "degraded")
+        pipeline.step(frames[1], {"sim_time": 0.3, "v": 3.0}, teleop)
+        stop = pipeline.step(frames[2], {"sim_time": 0.6, "v": 3.0}, teleop)
+        self.assertEqual(stop.mode, "stop")
+        self.assertEqual(stop.debug["reason"], "lane_geometry")
+
+    def test_overspeed_stops(self):
+        obs = LaneObservation(valid=True, confidence=0.9)
+        pipeline = make_pipeline(StubDetector(obs), StubController())
+        teleop = TeleopCommand(speed=5.0, mode="auto")
+        frames = [np.full((480, 640, 3), i, np.uint8) for i in range(3)]
+        first = pipeline.step(frames[0], {"sim_time": 0.0, "v": 20.0}, teleop)
+        self.assertEqual(first.mode, "auto")
+        pipeline.step(frames[1], {"sim_time": 0.5, "v": 20.0}, teleop)
+        stop = pipeline.step(frames[2], {"sim_time": 1.1, "v": 20.0}, teleop)
+        self.assertEqual(stop.mode, "stop")
+        self.assertEqual(stop.debug["reason"], "overspeed")
+
+    def test_stale_frame_stops(self):
+        obs = LaneObservation(valid=True, confidence=0.9)
+        pipeline = make_pipeline(StubDetector(obs), StubController())
+        teleop = TeleopCommand(speed=5.0, mode="auto")
+        pipeline.step(self.frame, {"sim_time": 0.0, "v": 3.0}, teleop)
+        pipeline.step(self.frame, {"sim_time": 0.5, "v": 3.0}, teleop)
+        stop = pipeline.step(self.frame, {"sim_time": 1.0, "v": 3.0}, teleop)
+        self.assertEqual(stop.mode, "stop")
+        self.assertEqual(stop.debug["reason"], "stale_frame")
+
     def test_sustained_low_confidence_stops(self):
         obs = LaneObservation(valid=True, confidence=0.05)
         pipeline = make_pipeline(StubDetector(obs), StubController())

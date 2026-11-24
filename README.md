@@ -1,13 +1,38 @@
 # Webots 视觉自动驾驶 Demo
 
-基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通链路）和 **M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）已完成。
+基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）均已完成。
+
+## 快速验证（Makefile）
+
+常用目标（`make help` 查看全部）：
+
+```bash
+make check        # py_compile + 55 个单测
+make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
+make regression   # 连续采集 400 帧并做回放黄金值对比
+make verify       # check + regression
+make demo         # 一条命令启动 server + Webots GUI（SPEED=5）
+```
+
+可覆盖变量：
+
+```bash
+make demo SPEED=8
+make server SPEED=5
+make webots MODE=fast
+make fault FAULT=black FAULT_AFTER=5 FAULT_DURATION=4
+make replay RUN=server/artifacts/run_20261124-174205
+make clean-artifacts    # 删除 server/artifacts（会删掉运行证据）
+```
+
+`make smoke` / `make regression` 需要 Webots 和一个 `timeout` 命令（Homebrew `coreutils`，或 `make ... TIMEOUT=/path/to/timeout`）。
 
 ## 目录
 
 ```text
 client/
   webots.yaml                     # Webots R2025a 项目标记
-  worlds/track.wbt                # M1 封闭环道（由 tools/gen_track.py 生成）
+  worlds/track.wbt                # 封闭环道（由 tools/gen_track.py 生成）
   protos/                         # 本地化的 Car/AckermannVehicle/VehicleWheel/VehicleLights
   protos/VisionCar.proto          # 继承 Car，挂相机/GPS/IMU/Gyro
   controllers/autopilot/          # 20 Hz 取图 + TCP + Driver 执行 + 断连降级
@@ -15,19 +40,22 @@ client/
 track/track.json                  # 赛道参数唯一来源（世界与评测共用）
 tools/gen_track.py                # 从 track.json 生成 track.wbt
 server/
-  config.json                     # 相机/车道/策略/安全参数
-  src/main.py                     # TCP 服务、握手、日志、可选预览窗口
+  config.json                     # 相机/车道/策略/安全/故障参数
+  src/main.py                     # TCP 服务、握手、日志、故障注入、可选预览
   src/protocol.py                 # 长度前缀协议（与 client 侧保持同步）
-  src/pipeline.py                 # auto/manual 模式 + 感知/策略 + 安全门控
-  src/perception/lanes.py         # 地面 BEV + 白色掩码 + 逐行跟踪 + 二次拟合
+  src/pipeline.py                 # auto/manual + 感知/策略 + 安全门控
+  src/perception/lanes.py         # 地面 BEV、车道拟合、冷启动 bootstrap
   src/policy/pure_pursuit.py      # Pure Pursuit + 曲率限速
+  src/faults.py                   # blur/noise/darken/occlude/black/missing/freeze
   src/track.py                    # 环道几何 + GPS 真值投影（仅评测）
   src/safety.py
-  src/teleop.py                   # 终端命令遥控 / auto-manual 切换
-  src/logger.py                   # JSONL / 预览 / 叠加图 / 指标
-  tests/                          # 34 个单测
+  src/teleop.py
+  src/logger.py
+  tools/replay.py                 # 回放回归
+  tests/                          # 55 个单测
+Makefile                          # check/smoke/regression/demo
 docs/
-  design.md                       # 方案设计
+  design.md                       # 方案设计与落地记录
   prototypes/camera_smoke/        # 最小相机冒烟工程
 ```
 
@@ -35,23 +63,29 @@ docs/
 
 ### 1. 启动 server
 
-自动模式、直接以 5 m/s 起步：
+5 m/s 自动起步：
 
 ```bash
 cd /Users/moks/Develop/git/webots/one
 python3 server/src/main.py --speed 5
 ```
 
-或者不带 `--speed`，启动后连接 Webots，再在 server 终端输入 `start`（3 m/s），用 `speed 5` 加速。
+8 m/s：
+
+```bash
+python3 server/src/main.py --speed 8
+```
+
+不带 `--speed` 时车辆静止，连接 Webots 后在 server 终端输入 `start`（3 m/s），用 `speed 5` 加速。
 
 可选参数：
 
-- `--speed 5`：初始巡航速度（m/s）；0 表示等待 `start`。
+- `--speed N`：初始巡航速度（m/s）。
 - `--manual`：以 manual 模式启动（直接用 `steer` 命令转向），默认 auto。
-- `--steer 0.05`：manual 初始转向角（rad，正=右）。
 - `--display`：用 OpenCV 窗口显示回传画面。
-- `--no-preview`：不写 `latest.jpg`。
-- `--no-frames`：不写抽样原始帧。
+- `--no-preview` / `--no-frames`：不写 `latest.jpg` / 抽样帧。
+- `--record-all --record-max N`：保存前 N 帧连续的 client 原始 JPEG，用于回放回归。
+- `--fault MODE --fault-after S --fault-duration S --fault-severity X`：故障注入，见下文。
 
 server 终端命令（需要 TTY）：
 
@@ -59,11 +93,9 @@ server 终端命令（需要 TTY）：
 start            # 目标速度 3 m/s
 speed 5.0        # 目标速度 m/s（auto 模式下即巡航速度）
 stop             # 目标速度 0、制动 1
-auto             # 车道跟随
-manual           # 手动模式
-steer 0.1        # manual 模式下的转向角 rad，正=右
-status
-q                # 退出
+auto / manual    # 车道跟随 / 手动
+steer 0.1        # manual 模式转向角 rad，正=右
+status / help / q
 ```
 
 ### 2. 启动 Webots
@@ -78,55 +110,99 @@ export WEBOTS_HOME=/Applications/Webots.app/Contents
 ```
 
 > `--mode=fast` 只适合批量回归；实时验证用 `realtime`。
-> 如果本机已有 Webots 实例占用默认端口，追加 `--port=1348`。
+> 如果本机已有 Webots 实例占用默认端口，追加 `--port=1371`。
 
 ### 3. 观察
 
-- client 终端每秒输出 `link`、`fps`、`rtt`、车速、指令和模式（`auto/degraded/stop`）。
-- server 终端每秒输出帧序号、处理时延、车速、前视横向偏移 `e`、置信度、指令。
-- `server/artifacts/run_<时间戳>/`：
-  - `latest.jpg`：最新回传画面；
-  - `frames/`：抽样原始帧（约 1 Hz）；
-  - `overlays/`：车道 BEV、掩码、拟合中心线、`e/ψ/κ/conf` 叠加图（2 Hz）；
-  - `control.jsonl`：每帧输入/感知/控制/GT；
-  - `metrics.json`：帧率、模式计数、置信度分位、时延分位、圈数、GT 横向误差。
+`server/artifacts/run_<时间戳>/`：
 
-## M1 方案概览
+- `latest.jpg`：最新回传画面（默认每 5 帧）；
+- `frames/`：原始 client JPEG（默认每 20 帧；`--record-all` 时每帧）；
+- `overlays/`：车道 BEV、掩码、拟合中心线、`e/ψ/κ/conf` 叠加图（2 Hz）；
+- `control.jsonl`：每帧输入/感知/控制/GT/故障标记；
+- `replay_report.json`：回放回归结果（运行 replay 后生成）；
+- `metrics.json`：帧率、模式计数、置信度分位、时延分位、圈数、GT 横向误差、故障帧数。
 
-- **赛道**：`stadium_v1`，两条 70 m 直道 + 两个 15 m 半径半圆，单圈 234.25 m，单车道 4.0 m，两侧 0.18 m 白色实线。改参数只需编辑 `track/track.json` 后运行 `python3 tools/gen_track.py`（需重启 Webots）。
-- **感知**：用相机内外参把地面反投影成 6–22 m 的鸟瞰图（0.04 m/px），HSV 白色阈值 + 掩码，6.8–9.5 m 内逐行跟踪两侧边线，鲁棒二次拟合得到 `e/ψ/κ`；单边缺失时用 4 m 车道宽先验；系数 EMA + 0.5 s 记忆。
-- **控制**：Pure Pursuit，前视距离 `clamp(5 + 0.55v, 5, 9)` m；曲率限速 `sqrt(2.0/|κ|)`；转向限幅 ±0.6 rad、速率 2 rad/s；速度速率 3 m/s²。
-- **安全**：车道丢失立即停车；置信度 <0.35 降速到 2 m/s；<0.12 持续 0.6 s 停车；server 断连时 client 在 1 s 内降级停车。
+## M2 使用
 
-## M1 实测（本机，2026-11-24）
+### 回放回归
 
-`--mode=realtime --speed 5`：
+先采一段从第 1 帧开始、连续 20 Hz 的片段：
 
-| 指标 | 结果 |
+```bash
+python3 server/src/main.py --speed 5 --record-all --record-max 400
+# 另一个终端启动 Webots（fast 或 realtime），采集完成后杀掉 server
+python3 server/tools/replay.py --run server/artifacts/run_<时间戳>
+```
+
+回放会用当前 `config.json` 重跑感知/策略，并与 `control.jsonl` 的在线结果逐字段比较；`passed=false` 时进程退出码为 1。采集必须从 run 第一帧开始且连续，否则检测器历史状态不一致。
+
+### 故障注入
+
+```bash
+# 第 5 秒起全黑 4 秒
+python3 server/src/main.py --speed 5 --fault black --fault-after 5 --fault-duration 4
+
+# 第 5 秒起遮住图像右侧 55%，持续 8 秒
+python3 server/src/main.py --speed 5 --fault occlude --fault-side right \
+  --fault-severity 0.55 --fault-after 5 --fault-duration 8
+
+# 每 20 个活动帧丢 1 帧，持续 8 秒
+python3 server/src/main.py --speed 5 --fault missing --fault-period 20 \
+  --fault-after 5 --fault-duration 8
+
+# 冻结相机帧 4 秒
+python3 server/src/main.py --speed 5 --fault freeze --fault-after 5 --fault-duration 4
+```
+
+支持 `blur | noise | darken | occlude | black | missing | freeze`。故障运行只用于安全行为验证，回放不自动重放注入。
+
+## M2 实测（本机，2026-11-24）
+
+### 8 m/s
+
+| 指标 | fast 模式 | realtime |
+| --- | --- | --- |
+| 行驶 | 10.71 圈 / 2508.9 m / 48.2 s | 10.83 圈 / 2537.8 m / 343.2 s |
+| 平均车速 | 7.8 m/s | 巡航 7.8 m/s（含起步/弯道全程 7.39 m/s） |
+| GT 横向误差 | 平均 0.164 m，p95 0.411 m，最大 0.490 m | 平均 0.164 m，p95 0.410 m，最大 0.490 m |
+| 越界 | 0 帧 | 0 帧 |
+| 控制频率 | 133.8 Hz | 19.0 Hz |
+| 感知 + 控制时延 | p95 4.15 ms | p50 4.08 ms，p95 6.11 ms |
+
+8 m/s 下弯道约 7.4–7.9 m/s，两种模式均 0 越界、全部 auto。实时长跑 343 s，置信度均值 0.778 / p05 0.546。p95 0.3 m 的原目标未达到（实际 0.41 m），主要误差来自 15 m 半径弯道的稳态外侧偏差与曲线出口残余偏移。
+
+### 弯道冷启动
+
+在 15 m 弯道中间停车、杀 server、5 s 后重启：server 冷启动 bootstrap 重新识别车道，16.8 s 内行驶 140.3 m / 0.599 圈，0 越界，最大 GT 横向误差 0.502 m，全部 auto。
+
+### 回放回归
+
+从第 1 帧采集 400 帧连续画面后重放，`steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000，报告通过。
+
+### 故障注入（5 m/s，fast）
+
+| 故障 | 结果 |
 | --- | --- |
-| 行驶 | 3.363 圈 / 787.7 m / 168.1 s 有效时间 |
-| 车速 | 5.00 m/s |
-| GT 横向误差 | 平均 0.216 m，p95 0.553 m，最大 0.658 m |
-| 越界 | 0 帧（阈值 1.05 m） |
-| 控制频率 | 19.14 Hz |
-| 感知 + 控制时延 | p50 3.70 ms，p95 5.13 ms |
-| 车道置信度 | 均值 0.789，p05 0.546 |
+| `black` 4 s | lane_lost 停车；结束后自动恢复，0 越界、最大 GT 0.489 m |
+| `occlude` 右 55% / 8 s | 单边跟踪继续行驶，全部 auto，0 越界、最大 0.485 m |
+| `missing` 每 20 帧丢 1 帧 / 8 s | 8 次 `no_frame` 单帧 stop，其余 auto，0 越界 |
+| `freeze` 4 s | 0.5 s 后锁存 `stale_frame` stop，结束后恢复，0 越界 |
+| `blur` severity 0.8 / 6 s | 白色边线仍可检测，全部 auto，0 越界 |
 
-补充：
-
-- `--mode=fast --speed 6` 连续 3.7 圈，最大 GT 横向误差 0.611 m、0 越界。
-- 杀 server：client 自动经历 `auto → degraded → stop`，1 s 内停车。
-- `server/tests` 34 个用例：
+## 测试
 
 ```bash
 python3 -m unittest discover -s server/tests -v
 ```
 
+55 个用例覆盖协议/单位、环道几何、车道拟合与冷启动、Pure Pursuit 符号/限速、auto/manual 管线、安全门控、故障注入和回放对比。
+
 ## 已知事项
 
 - 速度单位：协议、server、算法统一 **m/s**；Webots `vehicle.Driver` 的 `setCruisingSpeed/getCurrentSpeed` 使用 **km/h**，client 在边界换算（`units.py`，已有单测）。
 - 相机安装在车头（`translation 3.2 0 0.9`，离地 1.3 m），俯仰 `rotation 0 1 0 0.20`；server 相机模型参数在 `config.json` 的 `camera` 段。
-- 弯道内侧边线可能移出相机视野，此时只用外侧边线 + 车道宽先验，置信度约 0.55；横向误差因此主要出现在弯道。
-- server 在弯道上冷启动（无历史车道模型）时可能因初始搜索窗口错过边线而停车；这是安全侧失败，M2 再补全域冷启动。
-- `VehicleWheel.proto` 是本地化副本，`tireAppearance` 改成了纯 `PBRAppearance`，避免依赖轮胎贴图。
+- 弯道内侧边线可能移出相机视野，单边推断使用 `line_bias=0.17 m` 标定；后轴偏移只用于诊断，不用于在线门控（短弧曲率噪声大）。
+- 8 m/s 下 p95 横向误差 0.41 m，尚未达到原定 0.3 m；提高转向增益到 1.08 会失稳，不建议直接调高。
+- `freeze` 依赖图像 hash 检测；图像持续不变 0.5 s 会锁存停车，直到画面恢复变化。
 - `track.wbt` 是生成文件，请不要手改；修改 `track/track.json` 后重新运行 `tools/gen_track.py`。

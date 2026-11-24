@@ -1,4 +1,4 @@
-"""M1 pipeline: camera -> lane detection -> Pure Pursuit -> safety gate.
+"""Vision autopilot pipeline: camera -> lane detection -> Pure Pursuit -> safety gate.
 
 Two driving modes share the same frame/control protocol:
   * ``auto``   lane detection + Pure Pursuit (M1)
@@ -72,6 +72,11 @@ class Pipeline:
         self.low_confidence_speed = float(safety_cfg.get("low_confidence_speed", 2.0))
         self.stop_confidence = float(safety_cfg.get("stop_confidence", 0.12))
         self.stop_hold_s = float(safety_cfg.get("stop_hold_s", 0.6))
+        self.max_heading = float(safety_cfg.get("max_heading_rad", 0.9))
+        self.drift_hold_s = float(safety_cfg.get("drift_hold_s", 0.5))
+        self.overspeed_margin = float(safety_cfg.get("overspeed_margin_mps", 2.0))
+        self.overspeed_hold_s = float(safety_cfg.get("overspeed_hold_s", 1.0))
+        self.stale_frame_s = float(safety_cfg.get("stale_frame_s", 0.5))
 
         if detector is None:
             camera_model = CameraModel.from_config(camera)
@@ -86,6 +91,9 @@ class Pipeline:
                 saturation_max=int(lane_cfg.get("saturation_max", 85)),
                 smoothing=float(lane_cfg.get("smoothing", 0.55)),
                 memory_s=float(lane_cfg.get("memory_s", 0.5)),
+                line_bias=float(lane_cfg.get("line_bias", 0.0)),
+                bootstrap_curvature=float(lane_cfg.get("bootstrap_curvature", 1.0 / 15.0)),
+                bootstrap_cooldown_s=float(lane_cfg.get("bootstrap_cooldown_s", 0.5)),
                 draw_debug=True,
             )
         self.detector = detector
@@ -103,12 +111,17 @@ class Pipeline:
                 low_confidence_speed=self.low_confidence_speed,
                 speed_rate=float(policy_cfg.get("speed_rate", 3.0)),
                 steer_rate=float(policy_cfg.get("steer_rate", 2.0)),
+                steer_gain=float(policy_cfg.get("steer_gain", 1.0)),
             ))
         self.controller = controller
 
         self._last_sim_time: float | None = None
         self._clock = 0.0
         self._low_conf_since: float | None = None
+        self._drift_since: float | None = None
+        self._overspeed_since: float | None = None
+        self._last_frame_sig: int | None = None
+        self._stale_since: float | None = None
 
     def _time(self, header: dict) -> tuple[float, float]:
         sim = header.get("sim_time")
@@ -127,10 +140,16 @@ class Pipeline:
 
     def reset(self) -> None:
         self._low_conf_since = None
+        self._drift_since = None
+        self._overspeed_since = None
+        self._stale_since = None
         self.controller.reset()
 
     def _stop(self, debug: dict, confidence: float = 0.0) -> Control:
-        self.reset()
+        # Latch the triggering condition: do not clear timers here, otherwise a
+        # persistent fault (e.g. a frozen frame) cycles stop/resume every hold
+        # period. Callers that stop for a non-fault reason call reset() first.
+        self.controller.reset()
         return Control(seq=0, mode="stop", steer=0.0, speed=0.0, brake=1.0,
                        confidence=confidence, debug=debug)
 
@@ -138,6 +157,7 @@ class Pipeline:
              teleop: TeleopCommand) -> Control:
         now, dt = self._time(header)
         if frame is None or frame.size == 0:
+            self.reset()
             return self._stop({"reason": "no_frame"})
 
         target = clamp(float(teleop.speed), 0.0, self.max_speed)
@@ -156,6 +176,7 @@ class Pipeline:
                     "confidence": round(obs.confidence, 3),
                     "lane": obs.debug,
                 })
+            self.reset()
             control = self._stop(debug, obs.confidence if obs else 0.0)
             control.vis = obs.vis if obs else None
             return control
@@ -224,8 +245,44 @@ class Pipeline:
             "perception_ms": round((t1 - t0) * 1000.0, 3),
         }
 
+        signature = hash(frame[::16, ::16].tobytes())
+        if signature == self._last_frame_sig:
+            if self._stale_since is None:
+                self._stale_since = now
+            if now - self._stale_since >= self.stale_frame_s:
+                return self._stop({**debug, "reason": "stale_frame"},
+                                  obs.confidence)
+            debug["stale"] = True
+        else:
+            self._stale_since = None
+        self._last_frame_sig = signature
+
         if not obs.valid:
             return self._stop({**debug, "reason": "lane_lost"}, obs.confidence)
+
+        if state.v > self.max_speed + self.overspeed_margin:
+            if self._overspeed_since is None:
+                self._overspeed_since = now
+            if now - self._overspeed_since >= self.overspeed_hold_s:
+                return self._stop({**debug, "reason": "overspeed"},
+                                  obs.confidence)
+            debug["overspeed"] = True
+        else:
+            self._overspeed_since = None
+
+        # rear_offset is logged for diagnosis, but short-arc curvature noise
+        # makes it unsuitable as an online gate; heading is the stable signal.
+        drift = abs(obs.psi) > self.max_heading
+        if drift:
+            if self._drift_since is None:
+                self._drift_since = now
+            if now - self._drift_since >= self.drift_hold_s:
+                return self._stop({**debug, "reason": "lane_geometry",
+                                   "rear_offset": round(obs.rear_offset, 3)},
+                                  obs.confidence)
+            debug["drift"] = True
+        else:
+            self._drift_since = None
 
         mode = "auto"
         if obs.confidence < self.stop_confidence:
@@ -237,6 +294,9 @@ class Pipeline:
             mode = "degraded"
         else:
             self._low_conf_since = None
+        if drift:
+            mode = "degraded"
+            target = min(target, self.low_confidence_speed)
 
         out = self.controller.act(obs, state, target, dt)
         debug["policy"] = out.debug

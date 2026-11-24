@@ -98,6 +98,16 @@ class LaneFitTests(unittest.TestCase):
         self.assertAlmostEqual(obs.e, 0.5, places=2)
         self.assertLess(obs.confidence, 0.8)
 
+    def test_single_line_calibration_bias(self):
+        detector = LaneDetector(CameraModel(), draw_debug=False, line_bias=0.2)
+        s = np.linspace(6.8, 9.5, 40)
+        line = np.column_stack([s, np.full_like(s, 2.0)])
+        obs = detector._fit([], line.tolist(),
+                            {"rows": 34, "both": 0, "left": 0, "right": 40},
+                            0.0, prior=np.array([0.0, 0.0, 0.0]))
+        self.assertTrue(obs.valid)
+        self.assertAlmostEqual(obs.e, -0.2, delta=0.05)
+
     def test_no_lines_invalid(self):
         obs = self.make_detector()._fit(
             [], [], {"rows": 90, "both": 0, "left": 0, "right": 0}, 0.0)
@@ -126,3 +136,88 @@ class LaneTrackTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        self.detector = LaneDetector(CameraModel(), draw_debug=False)
+        self.bev = self.detector.bev
+        self.valid = self.bev.valid_mask()
+
+    def mask_curve(self, radius=15.0, sides=(2.0,)):
+        mask = np.zeros((self.bev.rows, self.bev.cols), np.uint8)
+        s = np.arange(6.8, 10.51, 0.1)
+        rows = np.rint(self.bev.row_of(s)).astype(int)
+        for offset in sides:
+            # Boundaries are offset normal to the centreline, i.e. concentric
+            # circles of radius R + offset for a right-hand curve.
+            y = np.sqrt((radius + offset) ** 2 - s ** 2) - radius
+            cols = np.rint(self.bev.col_of(y)).astype(int)
+            for d in range(-2, 3):
+                cc = cols + d
+                inside = ((cc >= 0) & (cc < self.bev.cols)
+                          & (rows >= 0) & (rows < self.bev.rows))
+                mask[rows[inside], cc[inside]] = 255
+        return mask
+
+    def test_bootstrap_straight_both_sides(self):
+        mask = np.zeros((self.bev.rows, self.bev.cols), np.uint8)
+        rows = np.rint(self.bev.row_of(np.arange(6.8, 10.51, 0.1))).astype(int)
+        for offset in (2.0, -2.0):
+            cols = np.rint(self.bev.col_of(np.full(rows.shape, offset))).astype(int)
+            for d in range(-2, 3):
+                mask[rows, cols + d] = 255
+        prior = self.detector._bootstrap(mask, self.valid, 0.0)
+        self.assertIsNotNone(prior)
+        self.assertAlmostEqual(np.polyval(prior, 7.0), 0.0, delta=0.2)
+        self.assertAlmostEqual(np.polyval(np.polyder(prior), 7.0), 0.0, delta=0.1)
+        self.assertAlmostEqual(2.0 * prior[0], 0.0, delta=0.02)
+
+    def test_bootstrap_curve_single_visible_side(self):
+        mask = self.mask_curve(radius=15.0, sides=(2.0,))
+        prior = self.detector._bootstrap(mask, self.valid, 0.0)
+        self.assertIsNotNone(prior)
+        self.assertAlmostEqual(np.polyval(prior, 7.0), -1.73, delta=0.3)
+        self.assertAlmostEqual(np.polyval(np.polyder(prior), 7.0), -0.527, delta=0.15)
+        self.assertAlmostEqual(2.0 * prior[0], -1.0 / 15.0, delta=0.01)
+
+    def test_track_and_fit_after_bootstrap_on_curve(self):
+        mask = self.mask_curve(radius=15.0, sides=(2.0,))
+        prior = self.detector._bootstrap(mask, self.valid, 0.0)
+        left, right, stats = self.detector._track(mask, prior)
+        self.assertGreater(len(left), 15)
+        obs = self.detector._fit(left, right, stats, 0.0, prior)
+        self.assertTrue(obs.valid)
+        self.assertAlmostEqual(obs.e, -1.73, delta=0.25)
+        self.assertGreater(obs.confidence, 0.4)
+
+    def test_bootstrap_large_misalignment(self):
+        s = np.arange(7.0, 10.01, 0.1)
+        e0, psi0, k0 = -3.3, -0.7, -1.0 / 15.0
+        ds = s - 7.0
+        center = e0 + math.tan(psi0) * ds + 0.5 * k0 * ds * ds
+        mask = np.zeros((self.bev.rows, self.bev.cols), np.uint8)
+        rows = np.rint(self.bev.row_of(s)).astype(int)
+        cols = np.rint(self.bev.col_of(center + 2.0)).astype(int)
+        for d in range(-2, 3):
+            cc = cols + d
+            inside = ((cc >= 0) & (cc < self.bev.cols)
+                      & (rows >= 0) & (rows < self.bev.rows))
+            mask[rows[inside], cc[inside]] = 255
+        prior = self.detector._bootstrap(mask, self.valid, 0.0)
+        self.assertIsNotNone(prior)
+        self.assertAlmostEqual(np.polyval(prior, 7.0), e0, delta=0.45)
+        self.assertAlmostEqual(np.polyval(np.polyder(prior), 7.0),
+                               math.tan(psi0), delta=0.15)
+
+    def test_single_line_side_is_inferred_from_prior(self):
+        # Even if the tracker calls this line "right", the prior says the lane
+        # centre is to its left.
+        s = np.linspace(6.8, 9.5, 40)
+        line = np.column_stack([s, np.full_like(s, 2.0)])
+        obs = self.detector._fit(
+            [], line.tolist(),
+            {"rows": 34, "both": 0, "left": 0, "right": len(line)}, 0.0,
+            prior=np.array([0.0, 0.0, 0.0]))
+        self.assertTrue(obs.valid)
+        self.assertAlmostEqual(obs.e, 0.0, delta=0.1)

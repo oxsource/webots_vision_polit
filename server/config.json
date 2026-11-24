@@ -2,7 +2,7 @@
   "host": "127.0.0.1",
   "port": 8765,
   "max_speed": 8.0,
-  "speed_limit": 6.0,
+  "speed_limit": 8.0,
   "max_steer": 0.6,
   "start_speed": 0.0,
   "start_mode": "auto",
@@ -13,6 +13,7 @@
   "frame_every": 20,
   "save_overlay": true,
   "overlay_every": 10,
+  "record_max": 0,
   "artifacts_dir": "artifacts",
   "camera": {
     "width": 640,
@@ -31,22 +32,40 @@
     "value_min": 140,
     "saturation_max": 85,
     "smoothing": 0.55,
-    "memory_s": 0.5
+    "memory_s": 0.5,
+    "line_bias": 0.17,
+    "bootstrap_curvature": 0.0667,
+    "bootstrap_cooldown_s": 0.5
   },
   "policy": {
     "wheelbase": 2.6,
     "lookahead_min": 5.0,
     "lookahead_gain": 0.55,
     "lookahead_max": 9.0,
-    "lat_accel_max": 2.0,
+    "lat_accel_max": 5.0,
     "confidence_min": 0.35,
     "low_confidence_speed": 2.0,
     "speed_rate": 3.0,
-    "steer_rate": 2.0
+    "steer_rate": 2.0,
+    "steer_gain": 1.0
   },
   "safety": {
     "stop_confidence": 0.12,
     "stop_hold_s": 0.6,
-    "low_confidence_speed": 2.0
+    "low_confidence_speed": 2.0,
+    "max_heading_rad": 0.9,
+    "drift_hold_s": 0.5,
+    "overspeed_margin_mps": 2.0,
+    "overspeed_hold_s": 1.0,
+    "stale_frame_s": 0.5
+  },
+  "fault": {
+    "mode": "none",
+    "start_s": 0.0,
+    "duration_s": 0.0,
+    "severity": 0.5,
+    "side": "right",
+    "period": 30,
+    "seed": 7
   }
 }

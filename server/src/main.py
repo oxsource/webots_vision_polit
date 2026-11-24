@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M1 server: camera -> lane detection -> Pure Pursuit -> TCP control.
+"""M2 server: camera -> lane detection -> Pure Pursuit -> TCP control.
 
 Run from anywhere:
     python3 server/src/main.py --speed 0
@@ -23,6 +23,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from faults import MODES, FaultInjector
 from logger import RunLogger
 from pipeline import Control, Pipeline
 from protocol import (CONTROL, ERROR, FRAME, HELLO, HELLO_ACK, VERSION,
@@ -39,7 +40,7 @@ def load_config() -> dict:
         "host": "127.0.0.1",
         "port": 8765,
         "max_speed": 8.0,
-        "speed_limit": 6.0,
+        "speed_limit": 8.0,
         "max_steer": 0.6,
         "start_speed": 0.0,
         "start_mode": "auto",
@@ -50,6 +51,7 @@ def load_config() -> dict:
         "frame_every": 20,
         "save_overlay": True,
         "overlay_every": 10,
+        "record_max": 0,
         "artifacts_dir": "artifacts",
         "camera": {
             "width": 640, "height": 480, "fov": 1.2,
@@ -59,15 +61,25 @@ def load_config() -> dict:
             "width": 4.0, "s_min": 6.8, "s_max": 9.5, "reference_x": 7.0,
             "search_half_width": 0.75, "value_min": 140, "saturation_max": 85,
             "smoothing": 0.55, "memory_s": 0.5,
+            "line_bias": 0.17, "bootstrap_curvature": 0.0667,
+            "bootstrap_cooldown_s": 0.5,
         },
         "policy": {
             "wheelbase": 2.6, "lookahead_min": 5.0, "lookahead_gain": 0.55,
-            "lookahead_max": 9.0, "lat_accel_max": 2.0, "confidence_min": 0.35,
+            "lookahead_max": 9.0, "lat_accel_max": 5.0, "confidence_min": 0.35,
             "low_confidence_speed": 2.0, "speed_rate": 3.0, "steer_rate": 2.0,
+            "steer_gain": 1.0,
         },
         "safety": {
             "stop_confidence": 0.12, "stop_hold_s": 0.6,
-            "low_confidence_speed": 2.0,
+            "low_confidence_speed": 2.0, "max_heading_rad": 0.9,
+            "drift_hold_s": 0.5,
+            "overspeed_margin_mps": 2.0, "overspeed_hold_s": 1.0,
+            "stale_frame_s": 0.5,
+        },
+        "fault": {
+            "mode": "none", "start_s": 0.0, "duration_s": 0.0,
+            "severity": 0.5, "side": "right", "period": 30, "seed": 7,
         },
     }
     if CONFIG_PATH.exists():
@@ -81,7 +93,7 @@ def load_config() -> dict:
 
 
 def parse_args(config: dict) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Webots vision autopilot M1 server")
+    parser = argparse.ArgumentParser(description="Webots vision autopilot M2 server")
     parser.add_argument("--host", default=config["host"])
     parser.add_argument("--port", type=int, default=config["port"])
     parser.add_argument("--speed", type=float, default=config["start_speed"],
@@ -96,7 +108,36 @@ def parse_args(config: dict) -> argparse.Namespace:
                         help="do not write latest.jpg")
     parser.add_argument("--no-frames", action="store_true",
                         help="do not write sampled JPEG frames")
+    parser.add_argument("--record-all", action="store_true",
+                        help="record every frame for replay regression")
+    parser.add_argument("--record-max", type=int, default=0,
+                        help="stop recording after N frames (0 = unlimited)")
+    parser.add_argument("--fault", choices=MODES, default=None,
+                        help="fault mode: blur|noise|darken|occlude|black|missing|freeze")
+    parser.add_argument("--fault-after", type=float, default=None,
+                        help="fault start time (sim seconds)")
+    parser.add_argument("--fault-duration", type=float, default=None,
+                        help="fault duration (sim seconds, 0 = until end)")
+    parser.add_argument("--fault-severity", type=float, default=None,
+                        help="fault severity 0..1")
+    parser.add_argument("--fault-side", choices=("left", "right"), default=None)
+    parser.add_argument("--fault-period", type=int, default=None,
+                        help="drop one frame every N frames for mode=missing")
+    parser.add_argument("--fault-seed", type=int, default=None)
     return parser.parse_args()
+
+
+def fault_config(config: dict, args: argparse.Namespace) -> dict:
+    cfg = dict(config.get("fault", {}))
+    for key, value in (
+        ("mode", args.fault), ("start_s", args.fault_after),
+        ("duration_s", args.fault_duration), ("severity", args.fault_severity),
+        ("side", args.fault_side), ("period", args.fault_period),
+        ("seed", args.fault_seed),
+    ):
+        if value is not None:
+            cfg[key] = value
+    return cfg
 
 
 def handshake(conn: socket.socket, run_id: str, speed_limit: float,
@@ -144,7 +185,8 @@ def annotate(frame: np.ndarray, control: Control, latency_ms: float) -> np.ndarr
 
 def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
                   teleop: TeleopState, logger: RunLogger, evaluator: TrackEvaluator,
-                  stop_event: threading.Event, run_id: str) -> None:
+                  injector: FaultInjector, stop_event: threading.Event,
+                  run_id: str) -> None:
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     client_info = handshake(conn, run_id, pipeline.max_speed, teleop.snapshot().mode)
     print(f"[server] client connected from {addr}", flush=True)
@@ -152,8 +194,11 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
     display_enabled = args.display
     preview_every = int(config.get("preview_every", 5))
     overlay_every = int(config.get("overlay_every", 10))
-    save_frames = bool(config.get("save_frames", True)) and not args.no_frames
-    frame_every = int(config.get("frame_every", 20))
+    save_frames = (bool(config.get("save_frames", True)) or args.record_all) \
+        and not args.no_frames
+    frame_every = 1 if args.record_all else int(config.get("frame_every", 20))
+    record_max = args.record_max if args.record_max > 0 else int(
+        config.get("record_max", 0))
     frames = 0
     report_start = time.monotonic()
     last_seq = -1
@@ -175,6 +220,9 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
             if msg.payload:
                 frame = cv2.imdecode(np.frombuffer(msg.payload, np.uint8),
                                      cv2.IMREAD_COLOR)
+            sim_time = float(msg.header.get("sim_time", 0.0) or 0.0)
+            frame = injector.apply(frame, sim_time, msg.seq)
+            fault_mode = injector.mode_at(sim_time)
             control = pipeline.step(frame, msg.header, teleop.snapshot())
             control.seq = msg.seq
             send_message(conn, CONTROL, msg.seq, control.to_header())
@@ -184,11 +232,13 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
             gps = msg.header.get("gps")
             if gps and len(gps) >= 2:
                 gt = evaluator.update(float(gps[0]), float(gps[1]))
-            logger.log(msg.seq, msg.header, control, latency_ms, len(msg.payload), gt)
+            logger.log(msg.seq, msg.header, control, latency_ms, len(msg.payload),
+                       gt, fault_mode)
             write_preview = config.get("save_preview", True) and not args.no_preview
-            if write_preview or save_frames:
-                logger.save_preview(frame, msg.seq, preview_every if write_preview else 0,
-                                    save_frames=save_frames, frame_every=frame_every)
+            if write_preview:
+                logger.save_preview(frame, msg.seq, preview_every)
+            if save_frames:
+                logger.save_frame_jpeg(msg.payload, msg.seq, frame_every, record_max)
             if config.get("save_overlay", True):
                 logger.save_overlay(control.vis, msg.seq, overlay_every)
 
@@ -212,7 +262,8 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
                     f"e={float(control.debug.get('e', 0.0)):+.2f} "
                     f"conf={control.confidence:.2f} "
                     f"cmd=({control.speed:4.2f} m/s, {control.steer:+.3f} rad) "
-                    f"{control.mode}",
+                    f"{control.mode}"
+                    + (f" fault={fault_mode}" if fault_mode else ""),
                     flush=True,
                 )
                 frames = 0
@@ -256,6 +307,7 @@ def main() -> None:
         mode=mode,
     )
     teleop.start_reader(stop_event)
+    injector = FaultInjector(fault_config(config, args))
     track = Track.load()
     evaluator = TrackEvaluator(track)
     logger = RunLogger(BASE_DIR / config["artifacts_dir"], run_id, evaluator=evaluator)
@@ -273,6 +325,8 @@ def main() -> None:
     )
     print(f"[server] track={track.name} lap={track.length:.1f} m "
           f"mode={mode}", flush=True)
+    if injector.config.mode != "none":
+        print(f"[fault] {injector.describe()}", flush=True)
     print(f"[server] initial teleop: {teleop.describe()}", flush=True)
 
     try:
@@ -283,7 +337,7 @@ def main() -> None:
                 continue
             try:
                 handle_client(conn, addr, args, config, pipeline, teleop,
-                              logger, evaluator, stop_event, run_id)
+                              logger, evaluator, injector, stop_event, run_id)
             except (ProtocolError, ConnectionError, OSError, socket.timeout) as exc:
                 print(f"[server] handshake failed: {exc}", flush=True)
             finally:

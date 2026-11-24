@@ -130,6 +130,23 @@ class GroundBEV:
         return self.y_half - col * self.res
 
 
+def _rear_offset(e: float, psi: float, kappa: float,
+                 reference_x: float) -> float:
+    """Lane-centre offset at the rear axle implied by a local lane model.
+
+    Uses an osculating circle (or a straight line for kappa≈0) instead of
+    extrapolating the quadratic 7 m backwards. Positive means the lane centre
+    is left of the car, matching ``LaneObservation.e``.
+    """
+    if abs(kappa) < 1e-5:
+        return e * math.cos(psi) - reference_x * math.sin(psi)
+    radius = 1.0 / abs(kappa)
+    sign = 1.0 if kappa > 0.0 else -1.0
+    cx = reference_x - sign * radius * math.sin(psi)
+    cy = e + sign * radius * math.cos(psi)
+    return sign * (math.hypot(cx, cy) - radius)
+
+
 @dataclass
 class LaneObservation:
     valid: bool = False
@@ -138,6 +155,7 @@ class LaneObservation:
     kappa: float = 0.0
     confidence: float = 0.0
     reference_x: float = 7.0
+    rear_offset: float = 0.0
     debug: dict = field(default_factory=dict)
     vis: np.ndarray | None = field(default=None, repr=False)
 
@@ -179,6 +197,9 @@ class LaneDetector:
         saturation_max: int = 85,
         smoothing: float = 0.55,
         memory_s: float = 0.5,
+        line_bias: float = 0.0,
+        bootstrap_curvature: float = 1.0 / 15.0,
+        bootstrap_cooldown_s: float = 0.5,
         draw_debug: bool = True,
     ) -> None:
         self.camera = camera
@@ -192,11 +213,16 @@ class LaneDetector:
         self.saturation_max = saturation_max
         self.smoothing = smoothing
         self.memory_s = memory_s
+        self.line_bias = line_bias
+        self.bootstrap_curvature = bootstrap_curvature
+        self.bootstrap_cooldown_s = bootstrap_cooldown_s
         self.draw_debug = draw_debug
 
         self._center: np.ndarray | None = None
         self._last_conf = 0.0
         self._last_valid_t: float | None = None
+        self._last_bootstrap_t = -1e9
+        self._last_boot_score = 0.0
         self._frame = 0
 
     def detect(self, bgr: np.ndarray | None, sim_time: float | None = None) -> LaneObservation:
@@ -217,13 +243,91 @@ class LaneDetector:
         mask[self.bev.valid_mask() == 0] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
 
-        left_pts, right_pts, stats = self._track(mask)
-        obs = self._fit(left_pts, right_pts, stats, now)
+        self._expire_memory(now)
+        prior = self._center
+        bootstrapped = False
+        if prior is None:
+            prior = self._bootstrap(mask, self.bev.valid_mask(), now)
+            bootstrapped = prior is not None
+        left_pts, right_pts, stats = self._track(mask, prior)
+        obs = self._fit(left_pts, right_pts, stats, now, prior)
+        if bootstrapped and obs.valid:
+            obs.debug["bootstrap"] = float(round(self._last_boot_score, 3))
         if self.draw_debug:
             obs.vis = self._visualize(bev, mask, left_pts, right_pts, obs)
         return obs
 
-    def _track(self, mask: np.ndarray):
+    def _expire_memory(self, now: float) -> None:
+        if (self._center is not None and self._last_valid_t is not None
+                and now - self._last_valid_t > self.memory_s):
+            self._center = None
+            self._last_conf = 0.0
+            self._last_valid_t = None
+
+    def _bootstrap(self, mask: np.ndarray, valid: np.ndarray,
+                   now: float) -> np.ndarray | None:
+        """Acquire a lane model without a prior (e.g. server restart on a curve).
+
+        Scores a coarse grid of local quadratic models against the white mask,
+        using only boundary samples that are inside the camera's BEV footprint.
+        The lane-width prior and a mild "centre near the car" penalty reject the
+        mirrored 4 m-off assignment when only one boundary is visible.
+        """
+        if now - self._last_bootstrap_t < self.bootstrap_cooldown_s:
+            return None
+        self._last_bootstrap_t = now
+        if cv2.countNonZero(mask) < 40:
+            return None
+        dilated = cv2.dilate(mask, np.ones((3, 3), np.uint8))
+        s_vals = np.arange(7.0, 10.01, 0.2)
+        ds = s_vals - self.reference_x
+        rows = np.rint(self.bev.row_of(s_vals)).astype(int)
+        # Measured white-line centres sit slightly outboard of the geometric
+        # lane boundary; the calibrated bias applies to both sides.
+        half_width = self.lane_width / 2.0 + self.line_bias
+
+        best_score = -1.0
+        best = None
+        r = self.reference_x
+        for e0 in np.arange(-5.0, 5.01, 0.25):
+            for psi0 in np.arange(-0.8, 0.81, 0.1):
+                tanpsi = math.tan(psi0)
+                base = e0 + tanpsi * ds
+                for kappa0 in (-self.bootstrap_curvature, 0.0,
+                               self.bootstrap_curvature):
+                    rear = _rear_offset(e0, psi0, kappa0, r)
+                    if abs(rear) > 1.5:
+                        continue
+                    center = base + 0.5 * kappa0 * ds * ds
+                    hits = 0
+                    visible = 0
+                    for offset in (half_width, -half_width):
+                        cols = np.rint(self.bev.col_of(center + offset)).astype(int)
+                        inside = ((cols >= 0) & (cols < self.bev.cols)
+                                  & (rows >= 0) & (rows < self.bev.rows))
+                        if not inside.any():
+                            continue
+                        rr = rows[inside]
+                        cc = cols[inside]
+                        vv = valid[rr, cc] > 0
+                        visible += int(vv.sum())
+                        hits += int((dilated[rr, cc][vv] > 0).sum())
+                    if visible < 8:
+                        continue
+                    score = hits / visible - 0.10 * abs(rear)
+                    if score > best_score:
+                        best_score = score
+                        best = np.array([
+                            0.5 * kappa0,
+                            tanpsi - kappa0 * r,
+                            e0 - tanpsi * r + 0.5 * kappa0 * r * r,
+                        ])
+        if best is None or best_score < 0.45:
+            return None
+        self._last_boot_score = float(best_score)
+        return best
+
+    def _track(self, mask: np.ndarray, prior: np.ndarray | None = None):
         step = 2
         r_near = int(round(self.bev.row_of(self.s_min)))
         r_far = int(round(self.bev.row_of(self.s_max)))
@@ -232,9 +336,10 @@ class LaneDetector:
             return [], [], {"rows": 0, "both": 0, "left": 0, "right": 0}
 
         s_values = [self.bev.s_of(r) for r in rows]
-        if self._center is not None:
-            y0 = float(np.polyval(self._center, s_values[0]))
-            slope0 = float(np.polyval(np.polyder(self._center), s_values[0]))
+        prior = prior if prior is not None else self._center
+        if prior is not None:
+            y0 = float(np.polyval(prior, s_values[0]))
+            slope0 = float(np.polyval(np.polyder(prior), s_values[0]))
         else:
             y0, slope0 = 0.0, 0.0
 
@@ -283,7 +388,8 @@ class LaneDetector:
             "left": len(points["left"]), "right": len(points["right"]),
         }
 
-    def _fit(self, left_pts, right_pts, stats: dict, now: float) -> LaneObservation:
+    def _fit(self, left_pts, right_pts, stats: dict, now: float,
+             prior: np.ndarray | None = None) -> LaneObservation:
         left = np.asarray(left_pts, dtype=np.float64) if left_pts else None
         right = np.asarray(right_pts, dtype=np.float64) if right_pts else None
         left_coeff = right_coeff = None
@@ -303,9 +409,21 @@ class LaneDetector:
             conf = self._confidence(stats, width_est, residual, both=True)
         elif left_coeff is not None or right_coeff is not None:
             line = left_coeff if left_coeff is not None else right_coeff
-            offset = -self.lane_width / 2.0 if left_coeff is not None else self.lane_width / 2.0
+            d1_line = float(np.polyval(np.polyder(line), self.reference_x))
+            psi_line = math.atan(d1_line)
+            # Boundary lines are offset normal to the path; convert to a
+            # vertical offset at the reference distance.
+            vertical = ((self.lane_width / 2.0) / max(math.cos(psi_line), 0.5)
+                        + self.line_bias)
+            if prior is not None:
+                # Which side is this line on relative to the tracked centre?
+                # This is more reliable than the row tracker's label and works
+                # after a cold start with a large heading/offset error.
+                side = -1.0 if float(np.polyval(line, self.reference_x)) >=                     float(np.polyval(prior, self.reference_x)) else 1.0
+            else:
+                side = -1.0 if left_coeff is not None else 1.0
             center = line.copy()
-            center[-1] += offset
+            center[-1] += side * vertical
             residual = left_rms if left_coeff is not None else right_rms
             conf = self._confidence(stats, width_est, residual, both=False)
         else:
@@ -332,14 +450,21 @@ class LaneDetector:
         e = float(np.polyval(center, self.reference_x))
         d1 = float(np.polyval(np.polyder(center), self.reference_x))
         d2 = float(2.0 * center[0])
+        psi = math.atan(d1)
+        kappa = d2 / (1.0 + d1 * d1) ** 1.5
+        rear = _rear_offset(e, psi, kappa, self.reference_x)
+        if both and abs(rear) > 1.5:
+            conf *= 0.5
         obs = LaneObservation(
             valid=True,
             e=e,
-            psi=math.atan(d1),
-            kappa=d2 / (1.0 + d1 * d1) ** 1.5,
+            psi=psi,
+            kappa=kappa,
             confidence=conf,
             reference_x=self.reference_x,
+            rear_offset=rear,
             debug={
+                "rear_offset": round(rear, 3),
                 "width": round(width_est, 3),
                 "rows": stats.get("rows", 0),
                 "both": stats.get("both", 0),
@@ -378,13 +503,17 @@ class LaneDetector:
         center = self._center
         d1 = float(np.polyval(np.polyder(center), self.reference_x))
         d2 = float(2.0 * center[0])
+        e = float(np.polyval(center, self.reference_x))
+        psi = math.atan(d1)
+        kappa = d2 / (1.0 + d1 * d1) ** 1.5
         return LaneObservation(
             valid=True,
-            e=float(np.polyval(center, self.reference_x)),
-            psi=math.atan(d1),
-            kappa=d2 / (1.0 + d1 * d1) ** 1.5,
+            e=e,
+            psi=psi,
+            kappa=kappa,
             confidence=conf,
             reference_x=self.reference_x,
+            rear_offset=_rear_offset(e, psi, kappa, self.reference_x),
             debug={**debug, "memory_age": round(age, 3)},
         )
 

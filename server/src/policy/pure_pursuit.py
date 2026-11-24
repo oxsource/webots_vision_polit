@@ -35,6 +35,7 @@ class PolicyConfig:
     low_confidence_speed: float = 2.0
     speed_rate: float = 3.0
     steer_rate: float = 2.0
+    steer_gain: float = 1.0
 
 
 @dataclass
@@ -74,7 +75,8 @@ class PurePursuitPolicy:
         y_target = obs.y_at(lookahead)
         alpha = math.atan2(y_target, lookahead)
         delta_iso = math.atan2(2.0 * cfg.wheelbase * math.sin(alpha), lookahead)
-        steer_target = clamp(-delta_iso, -cfg.max_steer, cfg.max_steer)
+        steer_target = clamp(-delta_iso * cfg.steer_gain,
+                             -cfg.max_steer, cfg.max_steer)
         self._steer = rate_limit(self._steer, steer_target, cfg.steer_rate * dt)
 
         return PolicyOutput(

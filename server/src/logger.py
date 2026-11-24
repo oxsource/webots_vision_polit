@@ -22,8 +22,10 @@ class RunLogger:
         self._latencies: list[float] = []
         self._confidences: list[float] = []
         self._modes: dict[str, int] = {}
+        self._faults: dict[str, int] = {}
         self._overlay_dir: Path | None = None
         self._frame_dir: Path | None = None
+        self._saved_frames = 0
         self._frames = 0
         self._start = time.monotonic()
         self._first_frame_ts: float | None = None
@@ -32,7 +34,8 @@ class RunLogger:
         print(f"[logger] run directory: {self.run_dir}", flush=True)
 
     def log(self, seq: int, header: dict, control: Control, latency_ms: float,
-            jpeg_bytes: int, gt: dict | None = None) -> None:
+            jpeg_bytes: int, gt: dict | None = None,
+            fault: str | None = None) -> None:
         now = time.monotonic()
         if self._first_frame_ts is None:
             self._first_frame_ts = now
@@ -40,6 +43,8 @@ class RunLogger:
         self._latencies.append(latency_ms)
         self._confidences.append(float(control.confidence))
         self._modes[control.mode] = self._modes.get(control.mode, 0) + 1
+        if fault:
+            self._faults[fault] = self._faults.get(fault, 0) + 1
         self._frames += 1
         record = {
             "seq": seq,
@@ -53,27 +58,32 @@ class RunLogger:
             "jpeg_bytes": jpeg_bytes,
             "server_latency_ms": round(latency_ms, 3),
             "gt": gt,
+            "fault": fault,
             "control": control.to_header(),
         }
         self._trace.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._trace.flush()
 
-    def save_preview(self, frame: np.ndarray | None, seq: int, every: int = 5,
-                     save_frames: bool = False, frame_every: int = 20) -> None:
-        if frame is None:
+    def save_preview(self, frame: np.ndarray | None, seq: int, every: int = 5) -> None:
+        if frame is None or every <= 0 or seq % every != 0:
             return
-        if every > 0 and seq % every == 0:
-            path = self.run_dir / "latest.jpg"
-            ok = cv2.imwrite(str(path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-            if not ok and not self._preview_warned:
-                print(f"[logger] failed to write preview to {path}", flush=True)
-                self._preview_warned = True
-        if save_frames and seq % max(1, frame_every) == 0:
-            if self._frame_dir is None:
-                self._frame_dir = self.run_dir / "frames"
-                self._frame_dir.mkdir(exist_ok=True)
-            cv2.imwrite(str(self._frame_dir / f"{seq:06d}.jpg"), frame,
-                        [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        path = self.run_dir / "latest.jpg"
+        ok = cv2.imwrite(str(path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        if not ok and not self._preview_warned:
+            print(f"[logger] failed to write preview to {path}", flush=True)
+            self._preview_warned = True
+
+    def save_frame_jpeg(self, payload: bytes, seq: int, every: int = 20,
+                        max_frames: int = 0) -> None:
+        """Store the original client JPEG so offline replay decodes identical pixels."""
+        if (not payload or seq % max(1, every) != 0
+                or (max_frames > 0 and self._saved_frames >= max_frames)):
+            return
+        if self._frame_dir is None:
+            self._frame_dir = self.run_dir / "frames"
+            self._frame_dir.mkdir(exist_ok=True)
+        (self._frame_dir / f"{seq:06d}.jpg").write_bytes(payload)
+        self._saved_frames += 1
 
     def save_overlay(self, vis: np.ndarray | None, seq: int, every: int = 10) -> None:
         if vis is None or seq % max(1, every) != 0:
@@ -100,6 +110,7 @@ class RunLogger:
             "active_duration_s": round(active, 3),
             "fps_active": round(active_fps, 3),
             "modes": self._modes,
+            "faults": self._faults,
             "confidence_mean": round(float(confidences.mean()), 4) if confidences.size else None,
             "confidence_p05": round(float(np.percentile(confidences, 5)), 4)
             if confidences.size else None,
