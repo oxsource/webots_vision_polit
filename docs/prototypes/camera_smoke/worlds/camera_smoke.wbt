@@ -1,0 +1,64 @@
+#VRML_SIM R2025a utf8
+# 仅使用内置节点的最小验证世界：相机取图 + Python 控制器 + numpy/OpenCV 编解码。
+# 运行：
+#   /Applications/Webots.app/Contents/MacOS/webots \
+#     --batch --mode=fast --stdout --stderr --port=1334 \
+#     docs/prototypes/camera_smoke/worlds/camera_smoke.wbt
+WorldInfo {
+  basicTimeStep 32
+}
+Viewpoint {
+  position -6 0 4
+  orientation 0.2 0 0.8 1.2
+}
+Background {
+  skyColor [ 0.55 0.75 1 ]
+}
+DirectionalLight {
+  direction 0 0.3 -1
+  intensity 2
+}
+Solid {
+  name "ground"
+  children [
+    Shape {
+      appearance Appearance { material Material { diffuseColor 0.35 0.45 0.35 } }
+      geometry Box { size 40 40 0.2 }
+    }
+  ]
+}
+Solid {
+  name "left_block"
+  translation 8 3 0.5
+  children [
+    Shape {
+      appearance Appearance { material Material { diffuseColor 1 0 0 emissiveColor 1 0 0 } }
+      geometry Box { size 2 2 2 }
+    }
+  ]
+}
+Solid {
+  name "right_block"
+  translation 8 -3 0.5
+  children [
+    Shape {
+      appearance Appearance { material Material { diffuseColor 0 0 1 emissiveColor 0 0 1 } }
+      geometry Box { size 2 2 2 }
+    }
+  ]
+}
+Robot {
+  name "camera_smoke_robot"
+  translation 0 0 0.5
+  controller "camera_smoke"
+  children [
+    Camera {
+      name "camera"
+      width 320
+      height 240
+      fieldOfView 1.2
+      near 0.05
+      far 100
+    }
+  ]
+}
