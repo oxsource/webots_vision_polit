@@ -1,4 +1,4 @@
-"""Small, dependency-free safety helpers used by the M0 passthrough server."""
+"""Small, dependency-free safety helpers shared by the pipeline and policy."""
 
 from __future__ import annotations
 

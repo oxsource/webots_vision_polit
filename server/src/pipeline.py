@@ -1,16 +1,22 @@
-"""M0 passthrough pipeline: teleop command in, clamped control out.
+"""M1 pipeline: camera -> lane detection -> Pure Pursuit -> safety gate.
 
-Perception is intentionally absent here. The goal of M0 is to prove the
-client -> JPEG -> TCP -> control -> vehicle.Driver path and the safety
-fallbacks. M1 replaces this with lane detection + Pure Pursuit.
+Two driving modes share the same frame/control protocol:
+  * ``auto``   lane detection + Pure Pursuit (M1)
+  * ``manual`` teleop steer/speed, kept as a debugging and takeover mode
+
+The pipeline is stateful on purpose: lane fits are smoothed across frames,
+steering/speed are rate limited, and sustained low confidence stops the car.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from perception.lanes import CameraModel, LaneDetector, LaneObservation
+from policy.pure_pursuit import PolicyConfig, PurePursuitPolicy, VehicleState
 from safety import clamp
 
 
@@ -20,6 +26,7 @@ class TeleopCommand:
     steer: float = 0.0
     brake: float = 1.0
     source: str = "init"
+    mode: str = "auto"
 
 
 @dataclass
@@ -31,6 +38,7 @@ class Control:
     brake: float
     confidence: float = 1.0
     debug: dict = field(default_factory=dict)
+    vis: np.ndarray | None = field(default=None, repr=False)
 
     def to_header(self) -> dict:
         return {
@@ -45,28 +53,204 @@ class Control:
 
 
 class Pipeline:
-    def __init__(self, max_speed: float, max_steer: float, speed_limit: float) -> None:
+    def __init__(
+        self,
+        max_speed: float,
+        max_steer: float,
+        speed_limit: float,
+        camera: dict | None = None,
+        lane: dict | None = None,
+        policy: dict | None = None,
+        safety: dict | None = None,
+        detector: LaneDetector | None = None,
+        controller: PurePursuitPolicy | None = None,
+    ) -> None:
         self.max_speed = max(0.0, min(max_speed, speed_limit))
         self.max_steer = max_steer
+        lane_cfg = lane or {}
+        safety_cfg = safety or {}
+        self.low_confidence_speed = float(safety_cfg.get("low_confidence_speed", 2.0))
+        self.stop_confidence = float(safety_cfg.get("stop_confidence", 0.12))
+        self.stop_hold_s = float(safety_cfg.get("stop_hold_s", 0.6))
 
-    def step(self, frame: np.ndarray | None, header: dict, teleop: TeleopCommand) -> Control:
+        if detector is None:
+            camera_model = CameraModel.from_config(camera)
+            detector = LaneDetector(
+                camera_model,
+                lane_width=float(lane_cfg.get("width", 4.0)),
+                s_min=float(lane_cfg.get("s_min", 6.8)),
+                s_max=float(lane_cfg.get("s_max", 9.5)),
+                reference_x=float(lane_cfg.get("reference_x", 7.0)),
+                search_half_width=float(lane_cfg.get("search_half_width", 0.75)),
+                value_min=int(lane_cfg.get("value_min", 140)),
+                saturation_max=int(lane_cfg.get("saturation_max", 85)),
+                smoothing=float(lane_cfg.get("smoothing", 0.55)),
+                memory_s=float(lane_cfg.get("memory_s", 0.5)),
+                draw_debug=True,
+            )
+        self.detector = detector
+
+        if controller is None:
+            policy_cfg = policy or {}
+            controller = PurePursuitPolicy(PolicyConfig(
+                wheelbase=float(policy_cfg.get("wheelbase", 2.6)),
+                max_steer=max_steer,
+                lookahead_min=float(policy_cfg.get("lookahead_min", 5.0)),
+                lookahead_gain=float(policy_cfg.get("lookahead_gain", 0.55)),
+                lookahead_max=float(policy_cfg.get("lookahead_max", 9.0)),
+                lat_accel_max=float(policy_cfg.get("lat_accel_max", 2.0)),
+                confidence_min=float(policy_cfg.get("confidence_min", 0.35)),
+                low_confidence_speed=self.low_confidence_speed,
+                speed_rate=float(policy_cfg.get("speed_rate", 3.0)),
+                steer_rate=float(policy_cfg.get("steer_rate", 2.0)),
+            ))
+        self.controller = controller
+
+        self._last_sim_time: float | None = None
+        self._clock = 0.0
+        self._low_conf_since: float | None = None
+
+    def _time(self, header: dict) -> tuple[float, float]:
+        sim = header.get("sim_time")
+        prev = self._last_sim_time
+        if sim is None:
+            self._clock += 0.05
+            dt = 0.05
+        else:
+            sim = float(sim)
+            if prev is not None and sim < prev - 0.5:
+                self.reset()
+            self._clock = sim
+            dt = 0.05 if prev is None else clamp(sim - prev, 1e-3, 0.2)
+        self._last_sim_time = self._clock
+        return self._clock, dt
+
+    def reset(self) -> None:
+        self._low_conf_since = None
+        self.controller.reset()
+
+    def _stop(self, debug: dict, confidence: float = 0.0) -> Control:
+        self.reset()
+        return Control(seq=0, mode="stop", steer=0.0, speed=0.0, brake=1.0,
+                       confidence=confidence, debug=debug)
+
+    def step(self, frame: np.ndarray | None, header: dict,
+             teleop: TeleopCommand) -> Control:
+        now, dt = self._time(header)
         if frame is None or frame.size == 0:
-            return Control(seq=0, mode="stop", steer=0.0, speed=0.0, brake=1.0,
-                           confidence=0.0, debug={"reason": "no_frame"})
+            return self._stop({"reason": "no_frame"})
 
-        speed = clamp(teleop.speed, 0.0, self.max_speed)
-        steer = clamp(teleop.steer, -self.max_steer, self.max_steer)
-        brake = clamp(teleop.brake, 0.0, 1.0)
-        if speed > 0.0:
-            brake = 0.0
-        mode = "auto" if speed > 0.0 else "stop"
+        target = clamp(float(teleop.speed), 0.0, self.max_speed)
+        if teleop.mode == "manual":
+            return self._manual(frame, target, teleop, header, now)
 
-        # Cheap liveness signal for M0; proves the JPEG actually decoded.
+        if target <= 0.0:
+            # Keep the lane tracker warm while stopped so a restart on a curve
+            # does not require a cold start.
+            obs = self._detect(frame, now)
+            debug = {"reason": "zero_speed", "mode": "auto"}
+            if obs is not None:
+                debug.update({
+                    "e": round(obs.e, 4),
+                    "psi": round(obs.psi, 4),
+                    "confidence": round(obs.confidence, 3),
+                    "lane": obs.debug,
+                })
+            control = self._stop(debug, obs.confidence if obs else 0.0)
+            control.vis = obs.vis if obs else None
+            return control
+        return self._auto(frame, header, target, now, dt)
+
+    def _detect(self, frame: np.ndarray, now: float) -> LaneObservation | None:
+        try:
+            return self.detector.detect(frame, now)
+        except Exception:
+            return None
+
+    def _manual(self, frame: np.ndarray, target: float, teleop: TeleopCommand,
+                header: dict, now: float) -> Control:
+        steer = clamp(float(teleop.steer), -self.max_steer, self.max_steer)
+        brake = 0.0 if target > 0.0 else 1.0
+        if target <= 0.0:
+            self.reset()
         mean = float(frame[::8, ::8].mean())
+        # Keep lane state warm for a manual -> auto takeover.
+        obs = self._detect(frame, now)
         debug = {
-            "source": teleop.source,
+            "source": "teleop",
             "frame_mean": round(mean, 2),
-            "frame_shape": list(frame.shape),
             "client_v": round(float(header.get("v", 0.0)), 3),
         }
-        return Control(seq=0, mode=mode, steer=steer, speed=speed, brake=brake, debug=debug)
+        if obs is not None:
+            debug.update({
+                "e": round(obs.e, 4),
+                "psi": round(obs.psi, 4),
+                "confidence": round(obs.confidence, 3),
+                "lane": obs.debug,
+            })
+        return Control(
+            seq=0,
+            mode="manual" if target > 0.0 else "stop",
+            steer=steer,
+            speed=target,
+            brake=brake,
+            confidence=1.0,
+            debug=debug,
+            vis=obs.vis if obs else None,
+        )
+
+    def _auto(self, frame: np.ndarray, header: dict, target: float,
+              now: float, dt: float) -> Control:
+        t0 = time.perf_counter()
+        try:
+            obs = self.detector.detect(frame, now)
+        except Exception as exc:  # never keep driving on a perception bug
+            return self._stop({"reason": "perception_error", "error": str(exc)})
+        t1 = time.perf_counter()
+
+        state = VehicleState(
+            v=max(0.0, float(header.get("v", 0.0))),
+            steer=float(header.get("steer", 0.0)),
+            yaw_rate=float(header.get("yaw_rate", 0.0)),
+            sim_time=now,
+        )
+        debug = {
+            "e": round(obs.e, 4),
+            "psi": round(obs.psi, 4),
+            "kappa": round(obs.kappa, 5),
+            "confidence": round(obs.confidence, 3),
+            "lane": obs.debug,
+            "target": round(target, 3),
+            "perception_ms": round((t1 - t0) * 1000.0, 3),
+        }
+
+        if not obs.valid:
+            return self._stop({**debug, "reason": "lane_lost"}, obs.confidence)
+
+        mode = "auto"
+        if obs.confidence < self.stop_confidence:
+            if self._low_conf_since is None:
+                self._low_conf_since = now
+            if now - self._low_conf_since >= self.stop_hold_s:
+                return self._stop({**debug, "reason": "low_confidence"},
+                                  obs.confidence)
+            mode = "degraded"
+        else:
+            self._low_conf_since = None
+
+        out = self.controller.act(obs, state, target, dt)
+        debug["policy"] = out.debug
+        debug["policy_ms"] = round((time.perf_counter() - t1) * 1000.0, 3)
+        return Control(
+            seq=0,
+            mode=mode,
+            steer=clamp(out.steer, -self.max_steer, self.max_steer),
+            speed=clamp(out.speed, 0.0, self.max_speed),
+            brake=clamp(out.brake, 0.0, 1.0),
+            confidence=obs.confidence,
+            debug=debug,
+            vis=obs.vis,
+        )
+
+
+__all__ = ["Control", "LaneObservation", "Pipeline", "TeleopCommand"]

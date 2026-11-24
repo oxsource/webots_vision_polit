@@ -1,6 +1,6 @@
 # Webots 视觉自动驾驶 Demo — 初步设计
 
-- 状态：Draft v0.2（关键决策已确认）
+- 状态：Draft v0.3（M1 视觉闭环已完成）
 - 日期：2026-11-24
 - 适用环境：Webots R2025a / macOS (Apple M4) / Python 3.11+（本机 3.14.7 已验证控制器可用）
 
@@ -77,6 +77,7 @@
 | JPEG 开销 | 320×240 编码 0.81 ms / 解码 0.49 ms；640×480 1.66 / 1.32 ms；1280×720 4.95 / 4.16 ms（随机噪声图，属最坏情况） |
 | 依赖下载 | R2025a 安装包内除模板外未附带 `.proto` 源文件，样例世界通过 `EXTERNPROTO` 指向官方 URL；首次打开需联网（之后走缓存）。本 demo 已将车辆依赖本地化 |
 | M0 链路实测 | 640×480 @20 Hz：server 处理 p50 ≈0.7–1.1 ms / p95 ≈1.0–1.5 ms，RTT 0.9–1.6 ms；杀 server 后约 1 s 内降级停车；server 重启或晚启动均可重连 |
+| M1 闭环实测 | 5 m/s、realtime：3.363 圈 / 787.7 m，GT 横向误差 p95 0.553 m、0 越界；感知+控制 p95 5.13 ms；19.14 Hz；弯道单边检测置信度约 0.55 |
 
 ### 3.3 重要工程事实与约束
 
@@ -140,7 +141,7 @@ client 内：相机与底盘状态进入控制器，控制器编码后经 TCP �
 one/
 ├── client/
 │   ├── webots.yaml                   # R2025a 项目标记（必需）
-│   ├── worlds/track.wbt              # M0 直道；M1 换成封闭环道
+│   ├── worlds/track.wbt              # 由 tools/gen_track.py 生成，勿手改
 │   ├── protos/                       # 本地化的车辆依赖
 │   │   ├── AckermannVehicle.proto
 │   │   ├── Car.proto
@@ -149,21 +150,24 @@ one/
 │   │   └── VisionCar.proto           # 继承 Car，挂相机/GPS/IMU/Gyro
 │   ├── controllers/autopilot/
 │   │   ├── autopilot.py              # 采样 + 通信 + Driver 执行 + 降级
-│   │   └── protocol.py               # 与服务端一致的帧编解码
+│   │   ├── protocol.py               # 与服务端一致的帧编解码
+│   │   └── units.py                  # km/h ↔ m/s 边界换算
 │   └── config/client.json
+├── track/track.json                  # 赛道参数唯一来源（世界与 GT 共用）
+├── tools/gen_track.py                # 生成封闭环道 .wbt
 ├── server/
 │   ├── config.json
 │   ├── src/
 │   │   ├── main.py                   # TCP 服务入口
 │   │   ├── protocol.py
-│   │   ├── pipeline.py               # M0 直通；M1 接感知/控制
+│   │   ├── pipeline.py               # auto/manual + 感知/策略 + 安全门控
+│   │   ├── track.py                  # 中心线几何 + GT 投影（仅评测）
 │   │   ├── safety.py
-│   │   ├── teleop.py                 # 终端命令遥控
-│   │   ├── logger.py                 # JSONL/预览图/指标
-│   │   ├── perception/lanes.py       # M1
-│   │   └── policy/pure_pursuit.py    # M1
-│   ├── tests/                        # 协议/一致性/限幅/管线
-│   ├── tools/replay.py               # M1
+│   │   ├── teleop.py                 # 终端命令遥控 / 模式切换
+│   │   ├── logger.py                 # JSONL/预览/叠加图/指标
+│   │   ├── perception/lanes.py       # 地面 BEV + 车道拟合
+│   │   └── policy/pure_pursuit.py    # Pure Pursuit + 曲率限速
+│   ├── tests/                        # 34 个单测
 │   └── requirements.txt
 ├── docs/
 │   ├── design.md                     # 本文
@@ -188,16 +192,23 @@ one/
 
 ### 5.1 场景
 
-首期自建一条**平路封闭环道**，不依赖 Road PROTO（M0 先用 80 m 直道验证链路，M1 再换成下面的环道）：
+M1 使用自建的**平路封闭环道** `stadium_v1`，不依赖 Road PROTO。几何参数只写在 `track/track.json`，`tools/gen_track.py` 生成 `client/worlds/track.wbt`，server 用同一份 JSON 计算评测真值。
 
-- 地面：200 m × 120 m 薄 `Box`，深灰沥青色。
-- 车道：单车道，宽 3.5–4.0 m；左右实线 + 中央虚线，用略高于地面（1–2 mm）的白色细 `Box` 拼接，避免 z-fighting。
-- 场景元素：少量路侧障碍/墙、方向光 + 环境光，保证车道线对比度稳定。
-- 起点：直道中段，车辆朝向 +X，便于零速起步。
-- 建议尺寸：直道 60–80 m、弯道半径 15–25 m，单圈约 150–250 m；按 `a_y_max = 2.5–3.0 m/s²` 校验弯道限速（例如 R=20 m 时约 7–7.7 m/s）。
-- 中心线定义：与赛道生成脚本共用一份 `track.yaml`（直线段、圆弧段参数），供评测计算横向误差。首期也可用解析式（圆角矩形）近似。
+| 参数 | 值 | 说明 |
+| --- | --- | --- |
+| 形状 | 体育场形 | 两条直道 + 两个半圆 |
+| 直道长度 | 70 m | 圆心距 |
+| 中心线半径 | 15 m | 弯道限速 `sqrt(2.0/0.0667) ≈ 5.5 m/s` |
+| 单圈长度 | 234.25 m | `2×70 + 2π×15` |
+| 车道宽 | 4.0 m | 单车道 |
+| 边线宽 | 0.18 m | 两侧连续白色实线，无中心虚线 |
+| 地面 | 120 m × 60 m | 深灰沥青色薄 `Box` |
+| 起点 | `(-20, 15)`，朝向 +X | 顶边直道中段，零速起步 |
 
-后续再增加 `city_demo.wbt`（复用官方 `city.wbt`）作为鲁棒性测试；它依赖较多外部资源，不纳入首期验收。
+- 边线由约 0.9 m 间距的白色 `Box` 段拼接，略高于地面（11 mm 中心、20 mm 厚），避免 z-fighting，且不需要外部纹理。
+- 单车道路段不画中心虚线，避免把"车道中心"与"可跨越标线"混淆。
+- 相机视野内同时可见两侧边线时用双边拟合；弯道内侧边线可能移出视野，此时用"单边 + 4 m 车道宽先验"推断中心线（M1 实测弯道置信度约 0.55）。
+- 后续再增加 `city_demo.wbt`（复用官方 `city.wbt`）作为鲁棒性测试；它依赖较多外部资源，不纳入首期验收。
 
 ### 5.2 车辆
 
@@ -236,6 +247,7 @@ Pose {
 - 车辆前向为 +X、左侧为 +Y、上为 +Z。
 - 相机默认朝 +X，无需绕 Z 旋转。
 - 图像列 `u` 向右增大，对应车身 **-Y**；即图像左侧 = 车辆左侧。
+- 相机离地高度为 `0.4（Robot 平移）+ 0.9（Pose）= 1.3 m`；server 的相机模型按 `mount_x 3.2 / mount_z 1.30 / pitch 0.20 / fov 1.2 / 640×480` 反投影地面。M1 已把预测的 ±2 m 边线投回实拍图像核对，与白色边线内缘基本重合。
 
 相机、GPS、IMU 放进 `Car` 的 `extensionSlot`（它最终是 Robot 的子节点，`getDevice()` 按名字即可访问）。不要覆盖 `Car` 生成的 `customData` 与 `axisDevices*`，否则 `vehicle.Driver` 初始化会失败。
 
@@ -305,15 +317,13 @@ while driver.step() != -1:                                  # basicTimeStep = 10
 | 图像异常（全黑/尺寸不符/编码失败） | 不上传该帧，按超时处理并计数 |
 | 指令越界/NaN | 丢弃，回退到安全指令并记录 |
 
-### 5.5 评测 Supervisor（可选但建议尽早加）
+### 5.5 评测真值（M1 实现）
 
-在 world 中增加一个不可见、无碰撞的 `Robot { supervisor TRUE controller "evaluator" }`：
+M1 不启动 Supervisor。client 在每帧 header 中已上报 GPS 与 IMU 航向；server 在**控制指令计算并发送之后**，才把 GPS 传给 `TrackEvaluator`，用 `track/track.json` 计算横向误差、进度与圈数，只写入 `control.jsonl` 和 `metrics.json`：
 
-- 10 Hz 记录车辆位姿、速度、转向角到 `artifacts/run_*/gt.jsonl`。
-- 不向 server 发送任何数据；server 只有相机与底盘状态。
-- 离线用 `track.yaml` 计算横向误差、圈速、越界事件。
-
-这条隔离规则应写成代码断言/配置校验，避免后续"为了效果好看"把真值接进控制。
+- 控制链路只使用图像 + `v/steer/yaw_rate`，不使用 GPS/IMU 航向；
+- 真值计算顺序（先发控制、后算 GT）是刻意的，避免后续把真值误接进策略；
+- 后续如需更严格的隔离，可改为 world 内独立 Supervisor 以 10 Hz 记录位姿，server 完全接触不到。
 
 ## 6. 通信协议
 
@@ -346,7 +356,7 @@ while driver.step() != -1:                                  # basicTimeStep = 10
 {
   "proto": 1,
   "client": "webots-R2025a",
-  "track": "oval_v1",
+  "track": "stadium_v1",
   "vehicle": {"wheelbase": 2.6, "max_steer": 0.6, "max_speed": 15.0},
   "camera": {"w": 640, "h": 480, "fov": 1.2, "enc": "jpeg", "q": 80},
   "control_hz": 20
@@ -384,7 +394,7 @@ while driver.step() != -1:                                  # basicTimeStep = 10
   "speed": 7.5,
   "brake": 0.0,
   "confidence": 0.92,
-  "debug": {"e": 0.12, "psi": -0.02, "kappa": 0.008}
+  "debug": {"e": -1.62, "psi": -0.457, "kappa": -0.075, "lookahead": 7.75}
 }
 ```
 
@@ -401,7 +411,7 @@ while driver.step() != -1:                                  # basicTimeStep = 10
 | JPEG 编码 | 1–2 ms | 实测 640×480 约 1.7 ms |
 | TCP 回环（含拷贝） | < 1 ms | 本机回环 |
 | JPEG 解码 | 1–2 ms | 实测约 1.3 ms |
-| 车道检测 + 控制 | 5–15 ms | 传统 CV 目标值，需实测 |
+| 车道检测 + 控制 | 3–5 ms | M1 实测 p95 5.08 ms（含 BEV warp、拟合、策略） |
 | 合计 | < 25 ms | 留 2× 余量 |
 
 超过预算时记录各阶段耗时，先定位再优化（降分辨率、ROI、抽帧、异步）。
@@ -421,21 +431,26 @@ class VehicleState:
 @dataclass
 class LaneObservation:
     valid: bool
-    e: float        # 横向偏差（m），正=车道中心在车辆左侧
-    psi: float      # 航向偏差（rad），正=车道朝左
+    e: float        # 参考点处的车道中心横向偏移（m），正=中心在车辆左侧
+    psi: float      # 参考点处航向偏差（rad），正=车道朝左
     kappa: float    # 曲率（1/m）
     confidence: float
+    reference_x: float = 7.0
+    def y_at(self, x): ...   # 二次局部模型，供 Pure Pursuit 取前视点
 
 class Perceiver(Protocol):
-    def detect(self, bgr: np.ndarray, state: VehicleState) -> LaneObservation: ...
+    def detect(self, bgr: np.ndarray, sim_time: float | None) -> LaneObservation: ...
 
 class Policy(Protocol):
-    def act(self, obs: LaneObservation, state: VehicleState) -> Control: ...
+    def act(self, obs: LaneObservation, state: VehicleState,
+            target_speed: float, dt: float) -> PolicyOutput: ...
 ```
 
+- **`e` 是参考点（默认前方 7 m）处的中心偏移，不是后轴处的横向误差。** 在 15 m 半径弯道上，把曲线模型从 7 m 外推回后轴在数值上不稳定；7 m 前视偏移更接近相机可观测范围，也正好是 Pure Pursuit 的输入。
+- 局部车道模型固定为 `y(s) = e + tan(ψ)(s-reference_x) + 0.5κ(s-reference_x)²`，`y` 正方向为车辆左侧。
 - `Perceiver` 首期实现 `LaneDetector`；学习阶段可新增 `SegmentationPerceiver`，接口不变。
 - `Policy` 首期 `PurePursuitPolicy`；学习阶段可新增 `EndToEndPolicy`，仍走同一安全层。
-- 所有策略输出都经过 `safety.clamp()`：转向限幅、转向速率限制、加速度限制、置信度门控。
+- 所有策略输出都经过 `safety.clamp()`：转向限幅、转向/速度速率限制、曲率限速、置信度门控。
 
 ### 7.2 主循环
 
@@ -443,33 +458,38 @@ class Policy(Protocol):
 while conn.open():
     seq, header, jpeg = recv_message(conn)
     frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
-    state = VehicleState(v=header["v"], steer=header["steer"], ...)
-
-    obs = perceiver.detect(frame, state)
-    ctrl = safety.gate(policy.act(obs, state), obs, state, last_ctrl)
+    ctrl = pipeline.step(frame, header, teleop.snapshot())
     send_control(conn, seq, ctrl)
-    logger.log(seq, header, obs, ctrl, timings)
+    gt = evaluator.update(*header["gps"][:2])   # 仅日志/评测，不进入控制
+    logger.log(seq, header, ctrl, latency, gt)
 ```
 
-单连接、单线程阻塞循环即可；OpenCV 单帧 10 ms 级，不需要线程池。若后续加入深度学习推理，再把推理移入工作线程，并保证同一 `seq` 只处理一次。
+`pipeline.step()` 内部按 `teleop.mode` 选择 auto（感知 + Pure Pursuit）或 manual（直通转向/速度）。单连接、单线程阻塞循环即可；M1 实测感知 + 控制在 p95 约 5 ms，不需要线程池。
 
 ### 7.3 日志、回放与调参
 
 - 每次运行创建 `server/artifacts/run_<timestamp>/`（gitignore）：
-  - `control.jsonl`：每帧 `seq`、输入状态、感知结果、控制输出、各阶段耗时。
-  - `overlay/`：每 N 帧保存一张带车道拟合、目标点、偏差文本的调试图（默认 2 Hz）。
-  - `metrics.json`：圈速、横向误差分位、越界次数、时延分位。
-- `tools/replay.py --run <dir>`：不启动 Webots，逐帧回放感知与控制，用于算法回归与 A/B。
-- 调参顺序：相机安装/ROI → IPM 标定 → 车道检测阈值 → 纯跟踪前视距离 → 限速策略 → 安全阈值。每次只改一组参数，并保留对照运行。
+  - `control.jsonl`：每帧 `seq`、输入状态、感知结果、控制输出、server 时延、GT 横向误差/圈数。
+  - `latest.jpg`：最新回传画面（默认每 5 帧）。
+  - `frames/`：抽样原始帧（默认每 20 帧，约 1 Hz），供离线复跑感知。
+  - `overlays/`：车道 BEV、掩码、拟合中心线、`e/ψ/κ/confidence` 叠加图（默认每 10 帧）。
+  - `metrics.json`：帧数、有效帧率、模式计数、置信度分位、server 时延 p50/p95、GT 横向误差与圈数。
+- GT 只由 `track/track.json` 与 GPS 计算，用于评测；不进入感知、策略或安全门控。
+- 离线回放工具（`tools/replay.py`）留到 M2；M1 用 `frames/` + `control.jsonl` 做人工核对与参数回归。
+- 调参顺序：相机安装/外参 → BEV 范围 → 白色阈值 → 拟合窗口 → 纯跟踪前视距离 → 限速策略 → 安全阈值。每次只改一组参数，并保留对照运行。
 
 ### 7.4 测试
 
+`server/tests` 共 34 个用例：
+
 | 层级 | 内容 |
 | --- | --- |
-| 单元测试 | 协议编解码（含非法长度）、JPEG 往返、BGRA→BGR、转向符号、纯跟踪几何、限幅与速率限制 |
-| 组件测试 | 合成图（直线、圆弧、单边缺失、噪声）上的车道检测输出 |
-| 回放测试 | 固定数据集上控制输出的黄金值对比 |
-| 闭环测试 | 直线偏移恢复、S 弯、低速起步、断连急停、丢帧 10% |
+| 协议/单位 | 编解码、非法长度/版本、两端协议一致性、m/s ↔ km/h |
+| 几何 | 环道长度/位姿/曲率、GPS 最近点投影、左右符号、圈数解包 |
+| 车道拟合 | 直线居中/偏移、15 m 圆弧（`e/ψ/κ`）、单边缺失推断、无车道失效、合成 BEV 行跟踪 |
+| 控制 | 直线回正、左偏产生 Webots 负转向、前视距离随速度、曲率限速、低置信降速、转向速率限制 |
+| 管线 | manual 限幅、零速停车、无帧停车、auto 生效、车道丢失停车、持续低置信 0.6 s 停车 |
+| 闭环 | 5 m/s 连续 3 圈不越界；断连 1 s 内停车（Webots 实测，见第 10 节） |
 
 ## 8. 模型与算法
 
@@ -477,7 +497,7 @@ while conn.open():
 
 | 环节 | 输入 | 输出 | 首期实现 |
 | --- | --- | --- | --- |
-| 感知 | 单帧 BGR 图像 | 横向偏差 `e`、航向偏差 `ψ`、曲率 `κ`、置信度 | 传统 CV + IPM + 多项式拟合 |
+| 感知 | 单帧 BGR 图像 | 前视横向偏移 `e`、航向偏差 `ψ`、曲率 `κ`、置信度 | 地面 BEV + 白色阈值 + 多项式拟合 |
 | 决策 | 感知结果、当前速度 | 目标速度、模式（auto/degraded/stop） | 曲率限速 + 置信度门控 |
 | 横向控制 | `e`、`ψ`、`κ`、`v` | 前轮转角 `δ` | Pure Pursuit（Stanley 备选） |
 | 纵向控制 | 目标速度、当前速度 | 速度指令/制动 | `Driver.setCruisingSpeed()` |
@@ -500,7 +520,7 @@ while conn.open():
 | 量 | 约定 |
 | --- | --- |
 | 世界/车身坐标 | +X 前、+Y 左、+Z 上（右手系，与 ISO 8855 一致） |
-| 内部横向误差 `e` | 正 = 车道中心在车辆左侧 |
+| 内部前视横向偏移 `e` | 正 = 车道中心在车辆左侧（参考点 7 m） |
 | 内部航向误差 `ψ` | 正 = 车道方向相对车头向左偏 |
 | Webots 转向指令 | 正 = 向右（`wbu_driver_set_steering_angle` 的约定） |
 | 边界换算 | `steer_webots = -δ_iso` |
@@ -509,66 +529,57 @@ while conn.open():
 
 ### 8.3 视觉感知（首期：传统 CV）
 
-输入 `640×480` BGR，输出 `LaneObservation`。
+输入 `640×480` BGR，输出 `LaneObservation`。M1 实现位于 `server/src/perception/lanes.py`。
 
-1. **ROI**：取图像下半部（约 45%–55%），并屏蔽车头/引擎盖区域。
-2. **预处理**：灰度、轻度高斯模糊；可选 CLAHE 提升阴影处对比度。
-3. **车道线候选**：
-   - HSV 白色阈值（低饱和、高亮度）+ 黄色阈值（H 15–35，OpenCV 0–180 标度）；
-   - 叠加 X 方向 Sobel 梯度，增强阴影/反光下的边缘；
-   - 形态学开闭运算去除噪点。
-4. **逆透视变换（IPM）**：用相机内参 + 安装外参（或四点标定）把地面区域映射为鸟瞰图：
-   - 近端 4 m、远端 25–30 m；
-   - 横向覆盖 ±8 m；
-   - 输出分辨率建议 0.02–0.04 m/px。
-5. **滑动窗口拟合**：从底部向上 9 个窗口搜索左右车道像素，二次多项式 `x(y)` 拟合；用上一帧结果作为先验，降低抖动。
-6. **单边缺失处理**：只检出一条线时，用 3.5 m 车道宽先验补另一条；两条都缺失则置信度置 0。
-7. **输出量**：
-   - 前视点 `x_la`（如 8 m）处的车道中心横向位置 → `e`；像素到米按 IPM 比例换算，`e = (u_center - u_lane) × scale`，保证"车道中心在图像左侧"时 `e > 0`（即车辆偏右）；
-   - 多项式一阶导 → `ψ`；
-   - 二阶导 → `κ`；
-   - 置信度 = 内点比例 × 时序一致性 × 车道宽合理性。
-8. **时序滤波**：对 `e`、`ψ`、`κ` 做 EMA 或一维 Kalman；低置信度帧不更新状态只衰减置信度，连续低置信 0.5 s 触发减速。
+1. **相机模型 → 地面 BEV**：用内参（`fov=1.2`，`fx≈468 px`）和外参（`mount_x=3.2 m`、`mount_z=1.30 m`、低头 `pitch=0.20 rad`）把地面平面直接反投影成鸟瞰图，使用真实透视变换而不是手工四点标定：
+   - 前向 6–22 m、横向 ±7 m、0.04 m/px（400×350）；
+   - 近处横向视场只有约 ±1.5 m，因此检查与拟合从前方 **6.8 m** 开始；
+   - 图像外区域由 warp 的有效掩码剔除，避免把黑边当路面。
+2. **白色候选**：BEV 转 HSV，`V ≥ 140` 且 `S ≤ 85`，再做一个 3×3 闭运算；M1 赛道没有黄色线，暂不做黄色阈值和 Sobel。
+3. **逐行跟踪**：在前向 6.8–9.5 m 内按 0.08 m 步长从近到远扫描，每行在上一帧预测位置 ±0.75 m 内取白色列中位数；左右边界独立跟踪，丢失时沿用预测并衰减斜率。
+4. **鲁棒二次拟合**：分别对左右边界点做二次多项式拟合，两轮残差剔除（阈值 ≥0.06 m 或 2.5×RMS）；双边取平均作为中心线，单边则用 4.0 m 车道宽先验平移，两边都丢失则判失效。
+5. **只拟合近场是刻意的**：15 m 半径弯道在车辆前向坐标里会"折返"（前向 15 m 处圆弧已折回），把 7–20 m 的数据硬拟合成二次曲线会让曲率偏大 2–3 倍。6.8–9.5 m 的近场拟合在 M1 圆弧上残差 <2 mm，且前视 5–9 m 的 Pure Pursuit 目标点仍落在模型可靠范围内。
+6. **输出量**（参考点 `reference_x=7 m`）：
+   - `e = c(7)`：车道中心横向偏移，正=中心在车辆左侧；
+   - `ψ = atan(c'(7))`，`κ = c''/(1+c'²)^1.5`；
+   - 置信度 = 覆盖率（双边行占比）× 车道宽合理性 × 拟合残差；单边结果乘 0.55。
+   - 曲率/航向异常（`|κ|>0.35` 或 `|ψ|>1.1`）按失效处理。
+7. **时序滤波与记忆**：系数 EMA（α=0.55）；拟合失败时保留上一模型最多 0.5 s，置信度按指数衰减；之后 `valid=False`，管线停车。M1 实测直道置信度约 0.95，弯道单边约 0.55。
+8. **调试可视化**：每个控制帧生成一张 BEV 叠加图（白线掩码、左右跟踪点、拟合中心线、参考点十字、`e/ψ/κ/conf`），按 2 Hz 落盘到 `overlays/`。
+
+**已知限制**：弯道内侧边线可能移出相机视野，此时只依赖外侧边线 + 车道宽先验；若 server 在弯道上冷启动（无任何历史模型），可能因初始搜索窗口错过边线而停车——这是安全侧失败，M2 再补全域冷启动。
 
 **为什么先传统 CV**：赛道平直、纹理受控，传统方法 1–2 天可出闭环；输出可解释、可单测，且能为学习阶段提供专家标签与基线。
 
 ### 8.4 横向控制（Pure Pursuit 为主，Stanley 备选）
 
-Pure Pursuit：
+M1 实现位于 `server/src/policy/pure_pursuit.py`：
 
 ```text
-l_d = clamp(k_v·v + l_0, 4.0, 12.0)          # 前视距离（m）
-α   = atan2(y_t, x_t)                         # 目标点方位角，正=左
-δ_iso = atan(2·L·sin(α) / l_d)                # 正=左转
-steer_webots = -δ_iso
+l_d = clamp(5.0 + 0.55·v, 5.0, 9.0)          # 前视距离（m）
+y_t = e + tan(ψ)·(l_d - 7) + 0.5·κ·(l_d - 7)²  # 前视点车道中心偏移
+α   = atan2(y_t, l_d)                         # 目标点方位角，正=左
+δ_iso = atan(2·L·sin(α) / l_d)                # 正=左转，L=2.6 m
+steer_webots = -δ_iso                         # Webots 正=右
 ```
 
-- 前视距离随速度增大，避免高速画龙；`k_v` 从 0.6–1.0 起调。
-- 目标点取车道中心线上 `x ≈ l_d` 的点；曲线段可沿弧长采样。
-- 转向速率限制 1.5–2.0 rad/s（20 Hz 下每拍 0.075–0.1 rad），再做一阶低通。
-- 低速保护：`v < 1 m/s` 时不追求横向精度，先直行加速；避免 `1/v` 型控制器在零速奇异（Stanley 需加 `v + ε`）。
-
-Stanley（备选）：
-
-```text
-δ_iso = ψ + atan(k_e·e / (v + ε))
-```
-
-优点是对横向偏差响应直接；缺点是高速/低附着时容易过量，需要更严格的限幅。
+- 前视距离 5 m（低速）到 9 m（≥7.3 m/s），前视点由 8.3 的局部二次模型给出，不再单独拟合轨迹。
+- 转向限幅 ±0.6 rad，速率限制 2.0 rad/s（20 Hz 下每拍 0.1 rad）；client 再做一次相同的限幅/限速。
+- M1 不使用 Stanley；保留为备选，接口不变。符号单测锁定：目标点左偏 → `δ_iso > 0` → 下发负转向。
 
 ### 8.5 纵向控制
 
 首期直接用 `Driver.setCruisingSpeed()`，由 Webots 车辆库完成油门/换挡/制动闭环，server 只给目标速度（client 在调用前把 m/s 换算成 km/h）：
 
 ```text
-v_target = min(v_cruise, sqrt(a_y_max / max(|κ|, 1e-3)))
-if confidence < 0.3:  v_target = min(v_target, 2.0)
-v_target = rate_limit(v_target, ±2.0 m/s²)
+v_target = min(v_cruise, sqrt(a_y_max / max(|κ|, 1e-3)))   # a_y_max = 2.0 m/s²
+if confidence < 0.35:  v_target = min(v_target, 2.0)
+v_target = rate_limit(v_target, ±3.0 m/s²)
 ```
 
-- `v_cruise` 默认 6–8 m/s，按赛道曲率自动降速。
+- M1 实测巡航 5 m/s；R=15 m 弯道理论限速约 5.5 m/s，所以 5 m/s 时通常不触发弯道降速，6 m/s 巡航会在弯道自动回落到约 5.4 m/s。
+- server 侧速度速率限制 3.0 m/s²，client 侧同样限制；目标速度为 0 时直接 `brake=1.0`。
 - 需要更精细的纵向控制时，再切换到扭矩模式：速度 PID → `setThrottle`/`setBrakeIntensity`；首期不做，避免与库内闭环"打架"。
-- 急停：`speed=0`、`brake=1.0`；恢复时先松制动再给目标速度。
 
 ### 8.6 学习路线（当前不实施）
 
@@ -587,41 +598,71 @@ v_target = rate_limit(v_target, ±2.0 m/s²)
 
 ### 8.7 安全监控
 
+M1 实际生效的门控（`pipeline.py`）：
+
 | 条件 | 动作 |
 | --- | --- |
-| 图像全黑/全白/尺寸不符 | 丢弃帧，按通信超时降级 |
-| 车道置信度 < 0.3 持续 0.5 s | 目标速度 ≤ 2 m/s，开双闪（可选） |
-| 置信度 < 0.1 持续 0.5 s | 目标速度 0，制动 0.5 |
-| 横向误差 `abs(e) > 1.5 m` 或航向误差 `abs(ψ) > 0.5 rad` | 减速 + 使用上一帧稳定轨迹 |
-| 指令 NaN/越界 | 丢弃，使用安全指令 |
-| 通信中断 > 1 s | 停车（client 侧） |
-| 车速 > 限速 + 2 m/s 持续 1 s | 制动 |
+| 图像为空、尺寸不符、全帧异常 | 丢弃该帧，返回 `stop`（`brake=1.0`） |
+| 车道拟合失败（无历史模型） | 立即 `stop` |
+| 车道拟合失败但历史模型 <0.5 s | 用上一模型，置信度指数衰减，继续行驶 |
+| 置信度 <0.35 | 目标速度 ≤ 2 m/s，`mode=degraded` |
+| 置信度 <0.12 持续 0.6 s | 目标速度 0、转向回正、`brake=1.0` |
+| 感知异常（异常/NaN） | 捕获后 `stop`，不保持盲开 |
+| 指令越界 | server 与 client 双重 `clamp` |
+| 通信中断 >0.1 s | client 沿用上一指令并在 1.0 s 内线性降级到停车 |
+| 通信中断 >1.0 s | client 转向回正、`brake=1.0` |
+
+M1 未实现（列入 M2）：`|e|>1.5 m`/`|ψ|>0.5 rad` 的显式降速、超速 1 s 制动、双闪/灯光提示。当前 15 m 弯道的 GT 横向误差最大 0.66 m，未触发这些后备阈值。
 
 ## 9. 里程碑
 
 | 阶段 | 内容 | 交付 | 验收 | 估算 |
 | --- | --- | --- | --- | --- |
 | M0（已完成） | 骨架、协议、视频直通、键盘/固定指令遥控、断连急停 | 可运行的 client+server 最小闭环 | server 能看到实时画面；遥控可开可停；杀 server 能停车 | 0.5–1 天 |
-| M1 | 自建环道 + VisionCar + 车道检测 + Pure Pursuit | 视觉闭环 | 3 圈不越界，速度 5 m/s | 2–3 天 |
-| M2 | 曲率限速、状态滤波、回放、评测、安全门控 | 可评测 demo | 10 圈，8 m/s，p95 横向误差 ≤ 0.3 m，p95 时延 ≤ 50 ms | 1–2 天 |
+| M1（已完成） | 自建环道 + VisionCar + 车道检测 + Pure Pursuit | 视觉闭环 | 3 圈不越界，速度 5 m/s | 2–3 天 |
+| M2 | 回放/黄金值回归、冷启动增强、8 m/s 评测、故障注入 | 可评测 demo | 10 圈，8 m/s，p95 横向误差 ≤ 0.3 m，p95 时延 ≤ 50 ms | 1–2 天 |
 
 学习阶段不在当前排期；触发条件与候选路径见 8.6。
 
-## 10. M0 落地与下一步
+## 10. M0/M1 落地与下一步
 
 M0 已完成（2026-11-24），交付：
 
-- `client/`：R2025a 项目结构、`VisionCar`、本地化车辆 proto、`track.wbt` 直道、20 Hz autopilot 控制器、断连降级与自动重连。
-- `server/`：长度前缀 TCP 协议、hello 握手、teleop（终端 `start/stop/speed/steer`）、限幅与安全门控、`control.jsonl` / `latest.jpg` / `metrics.json`、可选 OpenCV 预览。
-- 两端 `protocol.py` 由单测强制保持一致；`server/tests` 共 11 个用例（含速度单位换算）。
+- `client/`：R2025a 项目结构、`VisionCar`、本地化车辆 proto、20 Hz autopilot 控制器、断连降级与自动重连。
+- `server/`：长度前缀 TCP 协议、hello 握手、限幅与安全门控、`control.jsonl` / `latest.jpg` / `metrics.json`、可选 OpenCV 预览。
+- 两端 `protocol.py` 由单测强制保持一致。
 - 实机（本机）结果：640×480 @20 Hz，server 处理 p50 ≈0.7–1.1 ms / p95 ≈1.0–1.5 ms，RTT 0.9–1.6 ms；2 m/s 稳定行驶；转向 +0.1 rad 时实测横摆角速度约 -0.076 rad/s，与 `v·tan(δ)/L` 的 0.077 rad/s 一致；杀 server 后约 1 s 内从 `degraded` 到 `stop`；server 晚启动/重启均可重连。
 
-M1 下一步：
+M1 已完成（2026-11-24），交付：
 
-1. 把 80 m 直道替换为封闭环道，并输出可复用的中心线几何（供评测算横向误差）。
-2. 实现 `perception/lanes.py`：ROI + HSV/Sobel + IPM + 滑窗多项式拟合，输出 `e/ψ/κ/confidence`。
-3. 实现 `policy/pure_pursuit.py`，接入现有 `pipeline.py` 与安全层；保留 teleop 作为调试/接管模式。
-4. 加入状态滤波、曲率限速与回放工具，开始闭环指标采集。
+- `track/track.json` + `tools/gen_track.py`：234.25 m 体育场环道，70 m 直道、15 m 半径、4 m 单车道路面；世界文件由脚本生成，中心线几何同时供评测使用。
+- `server/src/perception/lanes.py`：相机模型反投影地面 BEV、白色掩码、逐行跟踪、近场鲁棒二次拟合、单边车道宽推断、EMA + 0.5 s 记忆、BEV 调试叠加图。
+- `server/src/policy/pure_pursuit.py`：5–9 m 速度自适应前视距离、曲率限速、置信度降速、转向/速度速率限制。
+- `server/src/pipeline.py`：auto/manual 双模式；`start/stop/auto/manual/speed/steer/status` 终端命令；低置信度与车道丢失停车。
+- `server/src/track.py`：GPS 最近点投影、横向误差、圈数解包；只写日志与 `metrics.json`，不进入控制链路。
+- 34 个单测覆盖协议、单位、环道几何、车道拟合、Pure Pursuit 符号/限速、管线门控。
+
+M1 实测（本机，Webots R2025a，`--mode=realtime`，`--speed 5`）：
+
+| 指标 | 结果 |
+| --- | --- |
+| 行驶 | 3.363 圈 / 787.7 m / 168.1 s 有效时间 |
+| 车速 | 5.00 m/s（弯道曲率限速余量足够，未触发降速） |
+| GT 横向误差 | 平均 0.216 m，p95 0.553 m，最大 0.658 m |
+| 越界 | 0 帧（阈值 1.05 m，即车身外缘触及边线） |
+| 控制频率 | 19.14 Hz |
+| 感知+控制时延 | p50 3.70 ms，p95 5.13 ms |
+| 车道置信度 | 均值 0.789，p05 0.546（弯道单边约 0.55） |
+| 断连 | 杀 server 后 client 自动经历 `auto → degraded → stop`，1 s 内停车 |
+
+补充：`--mode=fast --speed 6` 连续 3.7 圈，最大 GT 横向误差 0.611 m、0 越界；说明 5–6 m/s 区间稳定。M2 的 p95 ≤0.3 m 目标尚未达到（M1 p95 = 0.553 m），主要误差来自弯道内侧边线不可见时的单边推断。
+
+M2 下一步：
+
+1. 用 `frames/` + `control.jsonl` 做离线回放和黄金值回归，补齐 7.4 中的回放测试。
+2. 弯道冷启动：无历史模型时在整幅 BEV 中检测边线并判定左右，避免 server 重启后停在弯道。
+3. 8 m/s 评测：提高 `a_y_max` 或增大弯道半径，验证更高速下的横向误差与失稳边界。
+4. 故障注入：丢帧、模糊/噪声、光照变化、单边长时间缺失；补齐显式横向误差/超速门控。
 
 ## 附录 A：最小验证记录（2026-11-24）
 

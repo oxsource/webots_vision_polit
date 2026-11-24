@@ -1,4 +1,4 @@
-"""Webots thin client for the vision autopilot M0 link.
+"""Webots thin client for the vision autopilot link.
 
 Responsibilities:
   * sample the 640x480 camera at 20 Hz and encode JPEG
@@ -52,7 +52,7 @@ DEFAULTS = {
         "inertial_unit": "inertial unit",
         "gyro": "gyro",
     },
-    "track": "m0_straight",
+    "track": "stadium_v1",
 }
 
 

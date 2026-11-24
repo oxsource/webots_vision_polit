@@ -1,0 +1,17 @@
+{
+  "name": "stadium_v1",
+  "description": "Flat stadium loop: two 70 m straights joined by 15 m radius semicircles, single 4 m lane.",
+  "lane_width": 4.0,
+  "line_width": 0.18,
+  "straight_length": 70.0,
+  "radius": 15.0,
+  "start": {
+    "x": -20.0,
+    "y": 15.0,
+    "yaw": 0.0
+  },
+  "ground": {
+    "size_x": 120.0,
+    "size_y": 60.0
+  }
+}
