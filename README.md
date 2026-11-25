@@ -230,3 +230,4 @@ python3 -m unittest discover -s server/tests -v
 - `track.wbt` 是生成文件，请不要手改；修改 `track/track.json` 的几何或 `scenery` 后重新运行 `tools/gen_track.py`。
 - `client/protos/road|traffic|appearances|geometries|street_furniture` 是本地化的 Webots traffic 资源，保留 Cyberbotics license 头；不要依赖 `webots://projects/...`，当前本机安装没有这些 PROTO 源文件。
 - 当前标志和静态车辆只做场景，不参与感知/控制；标志识别、动态交通和交通规则是后续工作。
+- Webots 初始 `Viewpoint` 已修正为俯瞰整条赛道；如果 3D 窗口只看到车载相机画面，关闭 `Overlays` → `Camera Overlays` 或点相机图标；如果显示 `No Rendering`，按 `Cmd+4`（Windows/Linux `Ctrl+4`）恢复渲染。

@@ -295,7 +295,10 @@ def build_world(track: Track) -> str:
         "",
         "Viewpoint {",
         "  position 0 -90 90",
-        "  orientation 1 0 0 0.785",
+        # Webots Viewpoint looks along its local +X axis.  This rotation aims
+        # that axis at the origin with +Z up, giving a clear overview of the
+        # whole stadium while the car's camera remains independent.
+        "  orientation -0.3574067443365933 0.3574067443365933 0.8628562094610169 1.7177715174584016",
         "}",
         "",
         "Background {",
