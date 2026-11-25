@@ -97,6 +97,19 @@ class TrackTests(unittest.TestCase):
         self.assertGreaterEqual(summary["off_lane_frames"], 1)
         self.assertGreater(summary["cross_track_abs_max"], 1.0)
 
+    def test_adjacent_lane_is_off_lane_but_not_off_road(self):
+        evaluator = TrackEvaluator(self.track)
+        x, y, _, _ = self.track.lane_pose(20.0, 1)
+        evaluator.update(x, y)
+        summary = evaluator.summary()
+        self.assertGreaterEqual(summary["off_lane_frames"], 1)
+        self.assertEqual(summary["off_road_frames"], 0)
+
+        evaluator = TrackEvaluator(self.track)
+        evaluator.update(x, y + 2.2)
+        summary = evaluator.summary()
+        self.assertGreaterEqual(summary["off_road_frames"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

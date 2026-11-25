@@ -204,12 +204,14 @@ class TrackEvaluator:
             track.lane_width / 2.0 - 0.95
             if off_lane_threshold is None else off_lane_threshold
         )
+        self.off_road_threshold = max(0.0, track.road_width / 2.0 - 0.95)
         self._last_s = self.start_s
         self._distance = 0.0
         self._max_abs_e = 0.0
         self._sum_abs_e = 0.0
         self._count = 0
         self._off_lane = 0
+        self._off_road = 0
 
     def update(self, x: float, y: float) -> dict:
         progress = self.samples.locate(x, y)
@@ -230,6 +232,9 @@ class TrackEvaluator:
         self._count += 1
         if abs_e > self.off_lane_threshold:
             self._off_lane += 1
+        off_road = abs(progress["e"]) > self.off_road_threshold
+        if off_road:
+            self._off_road += 1
         laps = max(0.0, self._distance) / self.track.length
         return {
             "e": e,
@@ -238,6 +243,7 @@ class TrackEvaluator:
             "distance": self._distance,
             "laps": laps,
             "off_lane": abs_e > self.off_lane_threshold,
+            "off_road": off_road,
         }
 
     def summary(self) -> dict:
@@ -254,4 +260,6 @@ class TrackEvaluator:
             "cross_track_abs_max": round(self._max_abs_e, 4) if self._count else None,
             "off_lane_frames": self._off_lane,
             "off_lane_threshold": round(self.off_lane_threshold, 3),
+            "off_road_frames": self._off_road,
+            "off_road_threshold": round(self.off_road_threshold, 3),
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E3.1 server: camera -> lane/obstacle detection -> Pure Pursuit/follow-stop -> TCP control.
+"""E3.3.0 server: camera -> lane/obstacle/tracking -> follow/stop/avoid -> TCP control.
 
 Run from anywhere:
     python3 server/src/main.py --speed 0
@@ -79,12 +79,40 @@ def load_config() -> dict:
         },
         "obstacle": {
             "enabled": True,
-            "min_forward_m": 6.0, "max_forward_m": 22.0,
+            "min_forward_m": 6.0, "max_forward_m": 32.0,
             "max_abs_lateral_m": 4.2,
             "path_margin_m": 0.25, "stop_distance_m": 8.0,
-            "slow_distance_m": 20.0, "decel_mps2": 3.0,
+            "slow_distance_m": 30.0, "decel_mps2": 3.0,
             "memory_s": 0.25, "draw_debug": True,
             "classes": {},
+        },
+        "avoidance": {
+            "enabled": False,
+            "trigger_distance_m": 30.0, "min_trigger_distance_m": 18.0,
+            "lane_offset_m": 3.5, "speed_mps": 4.0,
+            "offset_rate_mps": 1.6, "adjacent_horizon_m": 30.0,
+            "path_margin_m": 0.25, "path_kappa_limit": 0.01,
+            "ego_half_width_m": 0.95, "pass_distance_m": 8.0,
+            "return_after_m": 12.0, "complete_tolerance_m": 0.05,
+            "abort_on_adjacent": False,
+            "assume_no_rear_traffic": True,
+        },
+        "following": {
+            "enabled": False,
+            "time_gap_s": 1.5, "min_gap_m": 10.0, "max_gap_m": 28.0,
+            "stop_gap_m": 9.0, "resume_target_mps": 2.0,
+            "hold_gap_margin_m": 1.0,
+            "gain_mps_per_m": 0.6,
+            "max_lead_speed_mps": 8.0,
+            "track_gate_forward_m": 4.0, "track_gate_lateral_m": 1.5,
+            "obstacle_max_abs_lateral_m": 20.0,
+            "track_max_missed_s": 0.8, "track_rate_window_s": 0.8,
+            "track_min_rate_samples": 4,
+            "max_range_rate_mps": 8.0, "stale_track_s": 0.2,
+            "lost_hold_s": 0.4, "lost_stop_gap_m": 15.0,
+            "lost_speed_mps": 3.0,
+            "lead_speed_alpha": 0.5,
+            "path_margin_m": 0.25,
         },
         "fault": {
             "mode": "none", "start_s": 0.0, "duration_s": 0.0,
@@ -102,7 +130,7 @@ def load_config() -> dict:
 
 
 def parse_args(config: dict) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Webots vision autopilot E3.1 server")
+    parser = argparse.ArgumentParser(description="Webots vision autopilot E3.2 server")
     parser.add_argument("--host", default=config["host"])
     parser.add_argument("--port", type=int, default=config["port"])
     parser.add_argument("--speed", type=float, default=config["start_speed"],
@@ -111,6 +139,10 @@ def parse_args(config: dict) -> argparse.Namespace:
                         help="initial manual steering angle (rad, positive=right)")
     parser.add_argument("--manual", action="store_true",
                         help="start in manual teleop mode instead of auto")
+    parser.add_argument("--avoid", action="store_true",
+                        help="enable E3.2 empty-scene lane-change avoidance")
+    parser.add_argument("--follow", action="store_true",
+                        help="enable E3.3.0 dynamic lead-vehicle following")
     parser.add_argument("--display", action="store_true", default=config["display"],
                         help="show the incoming camera stream with OpenCV")
     parser.add_argument("--no-preview", action="store_true",
@@ -288,6 +320,12 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
 def main() -> None:
     config = load_config()
     args = parse_args(config)
+    if args.avoid and args.follow:
+        raise SystemExit("--avoid and --follow are mutually exclusive")
+    if args.avoid:
+        config.setdefault("avoidance", {})["enabled"] = True
+    if args.follow:
+        config.setdefault("following", {})["enabled"] = True
     stop_event = threading.Event()
 
     def _request_stop(signum, _frame):
@@ -307,6 +345,8 @@ def main() -> None:
         policy=config.get("policy"),
         safety=config.get("safety"),
         obstacle=config.get("obstacle"),
+        avoidance=config.get("avoidance"),
+        following=config.get("following"),
     )
     mode = "manual" if args.manual else str(config.get("start_mode", "auto"))
     teleop = TeleopState(

@@ -53,8 +53,10 @@ class StubController:
         self.steer = steer
         self.speed = speed
         self.resets = 0
+        self.last_offset = 0.0
 
-    def act(self, obs, state, target_speed, dt=0.05):
+    def act(self, obs, state, target_speed, dt=0.05, lateral_offset=0.0):
+        self.last_offset = lateral_offset
         return PolicyOutput(steer=self.steer, speed=self.speed, brake=0.0,
                             confidence=obs.confidence, debug={})
 
@@ -63,12 +65,13 @@ class StubController:
 
 
 def make_pipeline(detector=None, controller=None, obstacle=None,
-                  obstacle_detector=None):
+                  obstacle_detector=None, avoidance=None):
     return Pipeline(
         max_speed=15.0, max_steer=0.6, speed_limit=8.0,
         camera={"width": 640, "height": 480},
         lane={}, policy={}, safety={"stop_confidence": 0.12, "stop_hold_s": 0.6},
-        obstacle=obstacle, detector=detector, controller=controller,
+        obstacle=obstacle, avoidance=avoidance,
+        detector=detector, controller=controller,
         obstacle_detector=obstacle_detector,
     )
 

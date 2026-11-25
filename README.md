@@ -1,16 +1,20 @@
 # Webots 视觉自动驾驶 Demo
 
-基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）、**E1/E2**（Webots traffic 道路表面、路缘、交通标志与停车区）、**E3.0**（同向双车道 + 中心虚线 + 按车道评测）、**E3.1**（静态交通锥/车辆检测与跟停，AEB 纵向子集演示）均已完成。
+基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）、**E1/E2**（Webots traffic 道路表面、路缘、交通标志与停车区）、**E3.0**（同向双车道 + 中心虚线 + 按车道评测）、**E3.1**（静态交通锥/车辆检测与跟停，AEB 纵向子集演示）、**E3.2**（空场景借道绕行）、**E3.3.0**（动态前车跟踪与跟随）均已完成。
 
 ## 快速验证（Makefile）
 
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 71 个单测
+make check        # py_compile + 93 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
+make smoke-avoid  # 空场景借道：静态车挡道、左车道空，检查绕行/回原车道
+make smoke-follow # 动态前车：检查跟踪、减速、停车和再起步
 make regression   # 连续采集 400 帧并做回放黄金值对比
+make regression-avoid # 400 帧避障录制 + 回放
+make regression-follow # 400 帧动态跟车录制 + 回放
 make verify       # check + regression
 make demo         # 一条命令启动 server + Webots GUI（SPEED=5）
 ```
@@ -25,6 +29,10 @@ make fault FAULT=black FAULT_AFTER=5 FAULT_DURATION=4
 make replay RUN=server/artifacts/run_20261124-174205
 make gen-obstacle       # 生成带静态障碍物的场景世界
 make demo-obstacle      # 带静态障碍物的 Webots GUI demo
+make gen-avoid          # 生成空场景借道世界
+make demo-avoid         # 空场景借道 Webots GUI demo（server 自动加 --avoid）
+make gen-follow         # 生成动态前车世界
+make demo-follow        # 动态前车 Webots GUI demo（server 自动加 --follow）
 make clean-artifacts    # 删除 server/artifacts（会删掉运行证据）
 ```
 
@@ -36,24 +44,29 @@ make clean-artifacts    # 删除 server/artifacts（会删掉运行证据）
 client/
   webots.yaml                     # Webots R2025a 项目标记
   worlds/track.wbt                # 无障碍环道（由 tools/gen_track.py 生成）
-  worlds/track_obstacle*.wbt      # E3.1 静态障碍物场景
+  worlds/track_obstacle*.wbt      # E3.1/E3.2 静态障碍物场景
+  worlds/track_dynamic_lead.wbt   # E3.3.0 动态前车场景
   protos/                         # 本地化 Car + 道路/交通标志资源
   protos/road/                    # Road/StraightRoadSegment/CurvedRoadSegment + 纹理
   protos/traffic/                 # Stop/SpeedLimit/Caution/Yield/ParkingLines/TrafficCone
   protos/appearances/             # Asphalt/Pavement + 纹理
   protos/VisionCar.proto          # 继承 Car，挂相机/GPS/IMU/Gyro
   controllers/autopilot/          # 20 Hz 取图 + TCP + Driver 执行 + 断连降级
+  controllers/lead_car/           # E3.3.0 场景前车轨迹控制器（不进入 ego 控制）
   config/client.json
 track/track.json                  # 赛道参数唯一来源（世界与评测共用）
-track/scenarios/                  # E3.1 静态障碍物场景（不进控制真值）
+track/scenarios/                  # E3.1/E3.2 静态、E3.3.0 动态场景（不进 ego 控制真值）
 tools/gen_track.py                # 从 track.json + 可选 scenario 生成世界
 server/
   config.json                     # 相机/车道/策略/安全/故障参数
   src/main.py                     # TCP 服务、握手、日志、故障注入、可选预览
   src/protocol.py                 # 长度前缀协议（与 client 侧保持同步）
   src/pipeline.py                 # auto/manual + 感知/策略 + 安全门控
+  src/avoidance.py                # E3.2 空场景借道状态机
+  src/following.py                # E3.3.0 动态前车保距/停车/再起步
   src/perception/lanes.py         # 地面 BEV、车道拟合、冷启动 bootstrap
   src/perception/obstacles.py     # 图像颜色检测 + 地面反投影 + 跟停观测
+  src/perception/tracking.py      # E3.3.0 目标关联、测距中值、滚动距离变化率
   src/policy/pure_pursuit.py      # Pure Pursuit + 曲率限速
   src/faults.py                   # blur/noise/darken/occlude/black/missing/freeze
   src/track.py                    # 环道几何 + GPS 真值投影（仅评测）
@@ -61,7 +74,7 @@ server/
   src/teleop.py
   src/logger.py
   tools/replay.py                 # 回放回归
-  tests/                          # 71 个单测
+  tests/                          # 93 个单测
 Makefile                          # check/smoke/regression/demo
 docs/
   design.md                       # 方案设计与落地记录
@@ -84,6 +97,18 @@ python3 server/src/main.py --speed 5
 
 ```bash
 python3 server/src/main.py --speed 8
+```
+
+空场景借道（E3.2，默认关闭）：
+
+```bash
+python3 server/src/main.py --speed 5 --avoid
+```
+
+动态前车跟随（E3.3.0，默认关闭）：
+
+```bash
+python3 server/src/main.py --speed 5 --follow
 ```
 
 不带 `--speed` 时车辆静止，连接 Webots 后在 server 终端输入 `start`（3 m/s），用 `speed 5` 加速。
@@ -240,7 +265,7 @@ E3.0 在 E1/E2 场景上把单车道升级为**同向双车道**，暂不加入�
 | 400 帧回放回归（5 m/s） | `steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000 |
 | 单测 | 59 个通过 |
 
-双车道仍采用“右车道起步、默认不变道”的基线；静态障碍物已由 E3.1 加入，绕行和动态障碍物留到 E3.2+。
+双车道仍采用“右车道起步、默认不变道”的基线；E3.1 加入静态障碍物跟停，E3.2 在 `--avoid` 下增加空场景借道绕行；动态障碍物留到 E3.3+。
 
 ## E3.1 静态障碍物跟停（2026-11-25）
 
@@ -272,13 +297,74 @@ make smoke-obstacle OBSTACLE_WORLD=client/worlds/track_obstacle_cone.wbt
 
 | 场景 | 结果 |
 | --- | --- |
-| 基础无障碍 8 m/s smoke | 1.599 圈 / 374.68 m，0 越界；无 false obstacle |
-| 车辆挡道 8 m/s smoke | 15 s 内进入 `follow` 后 `stop` 锁存；car 检测 54 帧、cone 39 帧；0 越界 |
-| 交通锥挡道 8 m/s smoke | 15 s 内 `follow` 后 `stop` 锁存；cone 检测 56 帧、car 55 帧；0 越界 |
+| 基础无障碍 8 m/s smoke | 1.495 圈 / 350.29 m，0 越界；无 false obstacle |
+| 车辆挡道 8 m/s smoke | 15 s 内进入 `follow` 后 `stop` 锁存；car 检测 126 帧、cone 39 帧；0 越界 |
+| 交通锥挡道 8 m/s smoke | 15 s 内 `follow` 后 `stop` 锁存；cone 检测 71 帧、car 127 帧；0 越界 |
 | 400 帧 E3.0 回放 | 开关障碍物检测后仍为 0 偏差 |
 | 0.6 s server SIGSTOP（8 m/s） | 恢复后 1.839 圈 / 430.89 m，0 越界；客户端保持最后转向、未触发重连 |
 
-限制：颜色检测依赖场景约定（橙色锥桶、蓝色车身），不是通用车辆检测；未做绕行、动态障碍物和后方变道盲区；也未引入雷达/双目，触发条件见 [E3 设计](docs/e3_obstacle_avoidance.md) 第 5.3 节。
+限制：颜色检测依赖场景约定（橙色锥桶、蓝色车身），不是通用车辆检测；E3.1 本身不做绕行、动态障碍物和后方变道盲区；也未引入雷达/双目，触发条件见 [E3 设计](docs/e3_obstacle_avoidance.md) 第 5.3 节。
+
+## E3.2 空场景借道绕行（2026-11-25）
+
+E3.2 在 E3.1 跟停之上增加**受控借道**，边界是“空场景 + 左车道空闲 + 无后方来车”：
+
+- 静态车挡右车道时，前视相机确认相邻左车道 30 m 内无目标；`--avoid` 下减速、向左偏移 3.5 m、通过 blocker、再回右车道。
+- [server/src/avoidance.py](server/src/avoidance.py)：`cruise → shift → pass → return` 状态机；默认关闭，E3.1 场景仍只跟停。
+- 目标左车道由第二个 `LaneDetector` 跟踪，每次借道开始时重置；主检测器继续跟踪右车道，完成后再 handover。
+- 借道期间用 ego 半宽 + 近距宽度裁剪 + 曲率上限判断实际路径间距，避免跨中心虚线时主模型抖动或检测框裁切导致误停。
+- `track/scenarios/e32_static_avoid.json` 生成 `client/worlds/track_obstacle_avoid.wbt`；基础 `track.wbt` 和 E3.1 场景不受影响。
+
+运行方式：
+
+```bash
+make gen-avoid
+make demo-avoid      # server 自动加 --avoid
+make smoke-avoid     # 8 m/s 更严格；默认 5 m/s
+make regression-avoid
+```
+
+实测：
+
+| 场景 | 结果 |
+| --- | --- |
+| 8 m/s fast smoke（22 s） | 2.049 圈 / 480.3 m；starts 2 / passes 2 / completes 2 / aborts 0；最大 offset 3.5 m |
+| 道路边界 | `off_road_frames=0`；最近近距横向间距 2.482 m；server p95 8.25 ms |
+| 5 m/s fast smoke（22 s） | 1.349 圈 / 316.04 m；2 次借道完成；0 驶出道路 |
+| 400 帧避障回放 | `steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000 |
+| 单测 | 82 个通过 |
+
+限制：没有后/侧感知，不能证明真实交通下的变道安全；只在同向双车道、左车道空闲、静态目标的场景中验证。真实变道前应优先补后/侧相机或毫米波雷达。
+
+## E3.3.0 动态前车跟踪与跟随（2026-11-25）
+
+E3.3.0 在静态障碍物基线上加入**单目动态前车**：前车在 ego lane 前方巡航、停车、再起步，自车需要稳定跟车并停在其后。
+
+- [server/src/perception/tracking.py](server/src/perception/tracking.py)：按 kind + 前向/横向门限关联检测，输出 track id、短时中值距离和 0.8 s 滚动距离变化率；距离变化率只用于诊断，不作为控制前馈。
+- [server/src/following.py](server/src/following.py)：`desired = 10 m + 1.5 s × v_ego`，目标速度 `0.6 × (gap - desired)`；间距不足时锁存 `hold`，目标速度回到 2.0 m/s 以上才解除，避免检测抖动导致反复停车。
+- [client/controllers/lead_car/lead_car.py](client/controllers/lead_car/lead_car.py)：场景前车按 `track.json` 的车道中心运动，速度曲线为 0–10 s 4 m/s、13 s 停车、18–22 s 加速、之后 3.5 m/s；前车真值不进入 ego 控制。
+- 默认关闭，`--follow` 显式启用；`--avoid` 与 `--follow` 互斥。E3.1/E3.2 的行为不变。
+- 目标丢失：最后距离 >15 m 时低速（3 m/s）搜索；近距离或已经停车时保持 `hold`，不继续盲目前进。
+
+运行方式：
+
+```bash
+make gen-follow
+make demo-follow      # server 自动加 --follow
+make smoke-follow     # 默认 5 m/s；SPEED=8 更严格
+make regression-follow
+```
+
+实测：
+
+| 场景 | 结果 |
+| --- | --- |
+| 5 m/s fast smoke（26 s） | 1.433 圈 / 335.69 m；hold 1 / resume 1；最小检测间距 10.63 m；0 越界；server p95 5.79 ms |
+| 8 m/s fast smoke（26 s） | 1.427 圈 / 334.17 m；hold 1 / resume 1；最小检测间距 10.72 m；0 越界；server p95 5.84 ms |
+| 400 帧跟车回放 | `steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000 |
+| 单测 | 93 个通过 |
+
+限制：只验证同车道慢速前车，不包含切入、行人、交通灯或真实交通博弈；前车依赖蓝色车身和场景约定，近距离会遮挡部分车道线，因此用较大间距和保守丢失策略。完整 TTC/自动紧急制动和真实变道仍不在本阶段范围。
 
 ## 测试
 
@@ -286,7 +372,7 @@ make smoke-obstacle OBSTACLE_WORLD=client/worlds/track_obstacle_cone.wbt
 python3 -m unittest discover -s server/tests -v
 ```
 
-71 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停、Pure Pursuit 符号/限速、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
+93 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停、空场景借道/回原车道/目标车道丢失、动态目标关联/距离变化率/保距停车与再起步、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
 
 ## 已知事项
 
@@ -296,7 +382,10 @@ python3 -m unittest discover -s server/tests -v
 - M2 单车道 8 m/s 下 p95 横向误差 0.41 m；E3.0 双车道 p95 0.444 m、最大 0.528 m，仍低于 0.8 m 的 3.5 m 车道越界阈值。原定 0.3 m 目标尚未达到；提高转向增益到 1.08 会失稳，不建议直接调高。
 - `freeze` 依赖图像 hash 检测；图像持续不变 0.5 s 会锁存停车，直到画面恢复变化。
 - 链路抖动/录制阻塞：server 的 trace、帧、overlay、preview 写入已放到后台线程；client 一次超时不再立刻断开，而是保持上一转向、降速，累计 1 s 才重连。这样短暂 I/O 卡顿不会把方向盘突然回正导致出轨。
+- E3.2 借道默认关闭，必须用 `--avoid`（或 `make demo-avoid` / `make smoke-avoid`）；E3.1 场景不会因目标左车道有锥桶而误触发借道。借道假设左车道空闲且无后方来车，不是真实交通下的安全变道。
+- 借道期间 `off_lane` 会按右车道统计并明显增加，这是预期；安全指标改用 `off_road_frames` 和最近横向间距。E3.2 smoke 的判定是“0 驶出道路 + 借道完成 + 近距横向间距 >1.8 m”。
 - `track.wbt` 是生成文件，请不要手改；修改 `track/track.json` 的几何或 `scenery` 后重新运行 `tools/gen_track.py`。
 - `client/protos/road|traffic|appearances|geometries|street_furniture` 是本地化的 Webots traffic 资源，保留 Cyberbotics license 头；不要依赖 `webots://projects/...`，当前本机安装没有这些 PROTO 源文件。
-- 标志和 E1/E2 停车区车辆仍只做场景；E3.1 的 `track_obstacle*.wbt` 静态车/交通锥才参与检测和跟停。标志识别、动态交通和交通规则是后续工作。
+- 标志和 E1/E2 停车区车辆仍只做场景；E3.1/E3.2 的 `track_obstacle*.wbt` 静态车/交通锥才参与检测；E3.2 的借道只在 `--avoid` 的空场景假设下启用；E3.3.0 的 `track_dynamic_lead.wbt` 前车由场景控制器驱动，ego 只通过相机观测它。标志识别、切入/行人、交通规则是后续工作。
+- E3.3.0 的跟车用“期望时距 + 比例间距”控制，不把单目距离变化率直接当前馈。近距离跟车会遮挡车道线，因此最小间距设为 10 m、时距 1.5 s；8 m/s smoke 仍保持 0 越界。前车丢失时远距离低速搜索、近距离停车，不宣称真实交通下的安全跟车。
 - Webots 初始 `Viewpoint` 已修正为俯瞰整条赛道；如果 3D 窗口只看到车载相机画面，关闭 `Overlays` → `Camera Overlays` 或点相机图标；如果显示 `No Rendering`，按 `Cmd+4`（Windows/Linux `Ctrl+4`）恢复渲染。

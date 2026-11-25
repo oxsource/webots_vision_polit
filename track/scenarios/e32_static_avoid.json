@@ -1,0 +1,12 @@
+{
+  "name": "e32_static_avoid",
+  "description": "E3.2 empty-scene lane-change avoidance: a blue car blocks the right lane; the adjacent left lane and rear approach are empty by scenario assumption.",
+  "obstacles": [
+    {
+      "type": "car",
+      "s": 55.0,
+      "lane": 0,
+      "name": "e32_static_blocker"
+    }
+  ]
+}

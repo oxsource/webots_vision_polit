@@ -69,7 +69,12 @@ def target_speeds(records: dict[int, dict]) -> dict[int, float]:
     last = 0.0
     for seq in sorted(records):
         debug = records[seq].get("control", {}).get("debug", {})
-        value = debug.get("target")
+        # ``target`` is the post-follow/post-obstacle command; replay needs the
+        # teleop cruise request, otherwise a dynamic follow hold (target=0)
+        # would be replayed as a zero-speed reset.
+        value = debug.get("teleop_target")
+        if value is None:
+            value = debug.get("target")
         if value is not None:
             last = float(value)
         targets[seq] = last
@@ -108,19 +113,28 @@ def build_pipeline(config: dict) -> Pipeline:
         policy=config.get("policy"),
         safety=config.get("safety"),
         obstacle=config.get("obstacle"),
+        avoidance=config.get("avoidance"),
+        following=config.get("following"),
     )
 
 
 def replay_run(run_dir: Path, tolerance: float = 2e-3,
                overlay_dir: Path | None = None,
-               write_report: bool = True) -> dict:
+               write_report: bool = True,
+               avoid: bool = False,
+               follow: bool = False) -> dict:
     records = load_records(run_dir)
     frames = [(seq, path) for seq, path in frame_files(run_dir) if seq in records]
     if not frames:
         raise SystemExit(f"no recorded frames with trace in {run_dir}")
 
     targets = target_speeds(records)
-    pipeline = build_pipeline(load_config())
+    config = load_config()
+    if avoid:
+        config.setdefault("avoidance", {})["enabled"] = True
+    if follow:
+        config.setdefault("following", {})["enabled"] = True
+    pipeline = build_pipeline(config)
     max_abs: dict[str, float] = {}
     mismatch_counts: dict[str, int] = {}
     compared = 0
@@ -180,12 +194,20 @@ def parse_args() -> argparse.Namespace:
                         help="max abs numeric difference")
     parser.add_argument("--overlay-dir", type=Path, default=None,
                         help="write replay BEV overlays here")
-    return parser.parse_args()
+    parser.add_argument("--avoid", action="store_true",
+                        help="enable E3.2 empty-scene lane-change avoidance")
+    parser.add_argument("--follow", action="store_true",
+                        help="enable E3.3.0 dynamic lead-vehicle following")
+    args = parser.parse_args()
+    if args.avoid and args.follow:
+        parser.error("--avoid and --follow are mutually exclusive")
+    return args
 
 
 def main() -> None:
     args = parse_args()
-    report = replay_run(Path(args.run), args.tolerance, args.overlay_dir)
+    report = replay_run(Path(args.run), args.tolerance, args.overlay_dir,
+                        avoid=args.avoid, follow=args.follow)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if not report["contiguous"]:
         print("[replay] warning: frame sequence has gaps; golden replay may drift")

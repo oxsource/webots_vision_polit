@@ -35,6 +35,17 @@ class PurePursuitTests(unittest.TestCase):
         self.assertGreater(out.debug["delta_iso"], 0.0)
         self.assertGreater(out.debug["alpha"], 0.0)
 
+    def test_lateral_offset_targets_adjacent_lane_left(self):
+        policy = PurePursuitPolicy()
+        centered = policy.act(
+            obs(), VehicleState(v=4.0), 4.0, 0.1)
+        shifted = policy.act(
+            obs(), VehicleState(v=4.0), 4.0, 0.1, lateral_offset=3.5)
+        self.assertAlmostEqual(centered.steer, 0.0, places=6)
+        self.assertLess(shifted.steer, -0.05)
+        self.assertGreater(shifted.debug["y_target"], centered.debug["y_target"])
+        self.assertAlmostEqual(shifted.debug["lateral_offset"], 3.5)
+
     def test_curvature_limits_speed(self):
         cfg = PolicyConfig(lat_accel_max=2.0)
         out = run(PurePursuitPolicy(cfg), obs(kappa=0.1), target=8.0, steps=20, dt=0.1)

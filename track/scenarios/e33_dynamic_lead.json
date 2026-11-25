@@ -1,0 +1,14 @@
+{
+  "name": "e33_dynamic_lead",
+  "description": "E3.3.0 dynamic lead: a blue car starts 15 m ahead in the ego lane, cruises at 4 m/s, stops at 13 s, and resumes at 22 s. The ego must follow the monocular track and stop/resume behind it.",
+  "actors": [
+    {
+      "type": "car",
+      "s": 30.0,
+      "lane": 0,
+      "name": "e33_lead_car",
+      "speed_mps": 4.0,
+      "speed_profile": "0:4.0,10:4.0,13:0.0,18:0.0,22:3.5"
+    }
+  ]
+}

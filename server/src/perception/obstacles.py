@@ -3,7 +3,9 @@
 E3.1 deliberately keeps the first obstacle stage small: traffic cones and a
 static car are detected by colour/shape/size cues in the image. The bottom
 centre of each detection is intersected with the flat ground plane to get
-vehicle-frame coordinates; no stereo or lidar is used.
+vehicle-frame coordinates; no stereo or lidar is used. E3.2 adds an optional
+``path_offset`` to the same gate for the adjacent-lane check and for clearing
+the blocker after a lane change; the observation interface is unchanged.
 
 The detector only returns observations. It does not decide whether to
 follow, stop or steer around an object. That decision belongs to the
@@ -214,19 +216,50 @@ class ObstacleDetector:
 
 
 def obstacle_in_path(obs: ObstacleObservation, lane: LaneObservation,
-                     lane_width: float, margin: float = 0.25) -> bool:
-    """Whether an observed object overlaps the ego lane corridor."""
-    lane_y = lane.y_at(obs.forward)
-    return abs(obs.lateral - lane_y) <= (
-        lane_width / 2.0 + obs.width / 2.0 - margin
-    )
+                     lane_width: float, margin: float = 0.25,
+                     path_offset: float = 0.0,
+                     kappa_limit: float | None = None,
+                     width_cap: float | None = None,
+                     corridor_half_width: float | None = None) -> bool:
+    """Whether an observed object overlaps the intended lane corridor.
+
+    ``path_offset`` shifts the intended corridor laterally in the lane model
+    (+left). E3.2 uses it to check the adjacent lane before a lane change and
+    to keep the blocker out of the path once the shift is complete.
+    ``kappa_limit`` optionally clips the extrapolated curvature for long-range
+    path checks; short-arc curvature noise otherwise overwhelms the lateral
+    offset at 10–20 m. ``width_cap`` limits a close-range bounding-box width
+    that is inflated by clipping or perspective. ``corridor_half_width``
+    replaces the lane half-width with a physical ego-vehicle half-width once
+    the car is committed to an avoidance path.
+    """
+    if kappa_limit is None:
+        lane_y = lane.y_at(obs.forward)
+    else:
+        limit = max(0.0, float(kappa_limit))
+        kappa = clamp(lane.kappa, -limit, limit)
+        ds = obs.forward - lane.reference_x
+        lane_y = (lane.e + math.tan(lane.psi) * ds
+                  + 0.5 * kappa * ds * ds)
+    lane_y += float(path_offset)
+    width = obs.width
+    if width_cap is not None:
+        width = min(width, max(0.0, float(width_cap)))
+    half = (lane_width / 2.0 if corridor_half_width is None
+            else max(0.0, float(corridor_half_width)))
+    return abs(obs.lateral - lane_y) <= half + width / 2.0 - margin
 
 
 def nearest_in_path(obstacles: list[ObstacleObservation], lane: LaneObservation,
-                    lane_width: float, margin: float = 0.25) -> ObstacleObservation | None:
+                    lane_width: float, margin: float = 0.25,
+                    path_offset: float = 0.0,
+                    kappa_limit: float | None = None,
+                    width_cap: float | None = None,
+                    corridor_half_width: float | None = None) -> ObstacleObservation | None:
     candidates = [
         obs for obs in obstacles
-        if obstacle_in_path(obs, lane, lane_width, margin)
+        if obstacle_in_path(obs, lane, lane_width, margin, path_offset,
+                            kappa_limit, width_cap, corridor_half_width)
     ]
     return min(candidates, key=lambda obs: obs.forward, default=None)
 

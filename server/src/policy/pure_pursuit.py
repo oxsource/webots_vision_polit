@@ -58,7 +58,7 @@ class PurePursuitPolicy:
         self._speed = 0.0
 
     def act(self, obs: LaneObservation, state: VehicleState, target_speed: float,
-            dt: float = 0.05) -> PolicyOutput:
+            dt: float = 0.05, lateral_offset: float = 0.0) -> PolicyOutput:
         cfg = self.config
         dt = clamp(float(dt), 1e-3, 0.5)
 
@@ -72,7 +72,7 @@ class PurePursuitPolicy:
 
         lookahead = clamp(cfg.lookahead_min + cfg.lookahead_gain * state.v,
                           cfg.lookahead_min, cfg.lookahead_max)
-        y_target = obs.y_at(lookahead)
+        y_target = obs.y_at(lookahead) + float(lateral_offset)
         alpha = math.atan2(y_target, lookahead)
         delta_iso = math.atan2(2.0 * cfg.wheelbase * math.sin(alpha), lookahead)
         steer_target = clamp(-delta_iso * cfg.steer_gain,
@@ -86,6 +86,7 @@ class PurePursuitPolicy:
             confidence=obs.confidence,
             debug={
                 "lookahead": round(lookahead, 3),
+                "lateral_offset": round(float(lateral_offset), 3),
                 "y_target": round(y_target, 3),
                 "alpha": round(alpha, 4),
                 "delta_iso": round(delta_iso, 4),

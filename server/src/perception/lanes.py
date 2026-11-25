@@ -217,6 +217,7 @@ class LaneDetector:
         bootstrap_curvature: float = 1.0 / 15.0,
         bootstrap_cooldown_s: float = 0.5,
         start_centered: bool = True,
+        initial_offset: float = 0.0,
         draw_debug: bool = True,
     ) -> None:
         self.camera = camera
@@ -234,20 +235,39 @@ class LaneDetector:
         self.bootstrap_curvature = bootstrap_curvature
         self.bootstrap_cooldown_s = bootstrap_cooldown_s
         self.start_centered = start_centered
+        self.initial_offset = float(initial_offset)
         self.draw_debug = draw_debug
 
         self._center: np.ndarray | None = None
         # E3.0 starts the car in a lane centre. Using that as the first-frame
         # prior avoids a single dashed/solid line being mistaken for the
-        # opposite boundary before the tracker has any history.
+        # opposite boundary before the tracker has any history. E3.2 creates a
+        # second detector with a positive offset to track the adjacent left
+        # lane during an empty-scene lane change.
         self._initial_prior = (
-            np.zeros(3, dtype=np.float64) if start_centered else None
+            np.array([0.0, 0.0, self.initial_offset], dtype=np.float64)
+            if start_centered else None
         )
         self._last_conf = 0.0
         self._last_valid_t: float | None = None
         self._last_bootstrap_t = -1e9
         self._last_boot_score = 0.0
         self._frame = 0
+
+    def reset(self, initial_offset: float | None = None) -> None:
+        """Drop tracking history and re-seed the initial lane-centre prior."""
+        if initial_offset is not None:
+            self.initial_offset = float(initial_offset)
+        self._center = None
+        self._last_conf = 0.0
+        self._last_valid_t = None
+        self._last_bootstrap_t = -1e9
+        self._last_boot_score = 0.0
+        self._frame = 0
+        self._initial_prior = (
+            np.array([0.0, 0.0, self.initial_offset], dtype=np.float64)
+            if self.start_centered else None
+        )
 
     def detect(self, bgr: np.ndarray | None, sim_time: float | None = None) -> LaneObservation:
         self._frame += 1

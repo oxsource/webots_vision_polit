@@ -19,9 +19,9 @@
     "width": 640,
     "height": 480,
     "fov": 1.2,
-    "pitch": 0.20,
+    "pitch": 0.2,
     "mount_x": 3.2,
-    "mount_z": 1.30
+    "mount_z": 1.3
   },
   "lane": {
     "width": 3.5,
@@ -71,10 +71,10 @@
   "obstacle": {
     "enabled": true,
     "min_forward_m": 6.0,
-    "max_forward_m": 22.0,
+    "max_forward_m": 32.0,
     "path_margin_m": 0.25,
     "stop_distance_m": 8.0,
-    "slow_distance_m": 20.0,
+    "slow_distance_m": 30.0,
     "decel_mps2": 3.0,
     "memory_s": 0.25,
     "draw_debug": true,
@@ -115,5 +115,46 @@
       }
     },
     "max_abs_lateral_m": 4.2
+  },
+  "avoidance": {
+    "enabled": false,
+    "trigger_distance_m": 30.0,
+    "min_trigger_distance_m": 18.0,
+    "lane_offset_m": 3.5,
+    "speed_mps": 4.0,
+    "offset_rate_mps": 1.6,
+    "adjacent_horizon_m": 30.0,
+    "path_margin_m": 0.25,
+    "path_kappa_limit": 0.01,
+    "ego_half_width_m": 0.95,
+    "pass_distance_m": 8.0,
+    "return_after_m": 12.0,
+    "complete_tolerance_m": 0.05,
+    "abort_on_adjacent": false,
+    "assume_no_rear_traffic": true
+  },
+  "following": {
+    "enabled": false,
+    "time_gap_s": 1.5,
+    "min_gap_m": 10.0,
+    "max_gap_m": 28.0,
+    "stop_gap_m": 9.0,
+    "gain_mps_per_m": 0.6,
+    "max_lead_speed_mps": 8.0,
+    "track_gate_forward_m": 4.0,
+    "track_gate_lateral_m": 1.5,
+    "track_max_missed_s": 0.8,
+    "max_range_rate_mps": 8.0,
+    "stale_track_s": 0.2,
+    "lost_hold_s": 0.4,
+    "lost_stop_gap_m": 15.0,
+    "lost_speed_mps": 3.0,
+    "path_margin_m": 0.25,
+    "lead_speed_alpha": 0.5,
+    "track_rate_window_s": 0.8,
+    "track_min_rate_samples": 4,
+    "resume_target_mps": 2.0,
+    "hold_gap_margin_m": 1.0,
+    "obstacle_max_abs_lateral_m": 20.0
   }
 }

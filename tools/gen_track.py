@@ -367,6 +367,85 @@ def obstacle_blocks(track: Track, scenario: dict | None) -> list[str]:
     return out
 
 
+def actor_blocks(track: Track, scenario: dict | None) -> list[str]:
+    """Add scenario actors whose poses are driven by a small controller.
+
+    E3.3.0 uses one lead car. The controller follows the same parametric track
+    as the generated world and is intentionally scenario-only: the ego still
+    sees it through the camera and never reads its simulation pose.
+    """
+    if not isinstance(scenario, dict):
+        return []
+    actors = scenario.get("actors", [])
+    if not isinstance(actors, list):
+        return []
+    out: list[str] = []
+    for index, spec in enumerate(actors):
+        if not isinstance(spec, dict):
+            continue
+        kind = str(spec.get("type", "car")).strip().lower()
+        if kind != "car":
+            continue
+        s = float(spec.get("s", 0.0))
+        lane = int(spec.get("lane", track.start_lane))
+        x, y, yaw, _ = track.lane_pose(s, lane)
+        name = str(spec.get("name", f"actor_car_{index:02d}"))
+        speed = float(spec.get("speed_mps", 4.0))
+        profile = spec.get("speed_profile", "")
+        if isinstance(profile, (list, tuple)):
+            profile = ",".join(f"{float(item[0]):g}:{float(item[1]):g}"
+                               for item in profile
+                               if isinstance(item, (list, tuple))
+                               and len(item) >= 2)
+        profile = str(profile)
+        args = " ".join(
+            f'"{value}"'
+            for value in (f"{s:.4f}", str(lane), f"{speed:.4f}", profile)
+        )
+        out.append(
+            "Car {\n"
+            f"  translation {x:.4f} {y:.4f} 0.4\n"
+            f"  rotation 0 0 1 {yaw:.5f}\n"
+            f"  name \"{name}\"\n"
+            "  model \"dynamic lead car\"\n"
+            "  controller \"lead_car\"\n"
+            f"  controllerArgs [ {args} ]\n"
+            "  synchronization FALSE\n"
+            "  supervisor TRUE\n"
+            "  window \"<none>\"\n"
+            "  wheelbase 2.6\n"
+            "  trackFront 1.55\n"
+            "  trackRear 1.55\n"
+            "  time0To100 8\n"
+            "  maxVelocity 30\n"
+            "  brakeCoefficient 700\n"
+            "  recognitionColors [ 0.06 0.25 0.85 ]\n"
+            "  extensionSlot [\n"
+            "    Pose {\n"
+            "      translation 1.35 0 -0.05\n"
+            "      children [ Shape { appearance PBRAppearance { "
+            "baseColor 0.06 0.25 0.85 roughness 0.45 metalness 0 } "
+            "geometry Box { size 3.6 1.65 0.70 } } ]\n"
+            "    }\n"
+            "  ]\n"
+            "  boundingObject Group {\n"
+            "    children [\n"
+            "      Pose {\n"
+            "        translation 1.35 0 0.55\n"
+            "        children [ Box { size 3.4 1.5 0.6 } ]\n"
+            "      }\n"
+            "    ]\n"
+            "  }\n"
+            "  physics Physics {\n"
+            "    density -1\n"
+            "    mass 900\n"
+            "    centerOfMass [ 1.35 0 0.55 ]\n"
+            "  }\n"
+            "}"
+        )
+    return out
+
+
 def build_world(track: Track, scenario: dict | None = None) -> str:
     start_x, start_y, _ = track.start_pose()
     parts = [
@@ -438,6 +517,9 @@ def build_world(track: Track, scenario: dict | None = None) -> str:
         "",
         "# Scenario-only static obstacles",
         *obstacle_blocks(track, scenario),
+        "",
+        "# Scenario actors driven by local controllers",
+        *actor_blocks(track, scenario),
         "",
         "VisionCar {",
         f"  translation {start_x:.3f} {start_y:.3f} 0.4",

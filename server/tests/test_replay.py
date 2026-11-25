@@ -56,6 +56,17 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(targets[2], 5.0)
         self.assertEqual(targets[3], 3.0)
 
+    def test_teleop_target_wins_over_follow_target(self):
+        records = {
+            1: {"control": {"debug": {"teleop_target": 5.0,
+                                      "target": 5.0}}},
+            2: {"control": {"debug": {"teleop_target": 5.0,
+                                      "target": 0.0}}},
+        }
+        targets = target_speeds(records)
+        self.assertEqual(targets[1], 5.0)
+        self.assertEqual(targets[2], 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

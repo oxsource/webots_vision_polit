@@ -29,6 +29,25 @@ class RunLogger:
         self._obstacle_frames = 0
         self._obstacle_stop_frames = 0
         self._obstacle_min_forward: float | None = None
+        self._obstacle_close_lateral_min: float | None = None
+        self._avoid_frames = 0
+        self._avoid_starts = 0
+        self._avoid_passes = 0
+        self._avoid_completes = 0
+        self._avoid_aborts = 0
+        self._avoid_max_offset = 0.0
+        self._follow_frames = 0
+        self._follow_leader_frames = 0
+        self._follow_hold_frames = 0
+        self._follow_lost_frames = 0
+        self._follow_holds = 0
+        self._follow_resumes = 0
+        self._follow_stop_frames = 0
+        self._follow_min_gap: float | None = None
+        self._follow_max_gap: float | None = None
+        self._follow_min_lead_speed: float | None = None
+        self._follow_max_lead_speed: float | None = None
+        self._follow_prev_state: str | None = None
         self._overlay_dir: Path | None = None
         self._frame_dir: Path | None = None
         self._saved_frames = 0
@@ -71,8 +90,61 @@ class RunLogger:
                     value = float(forward)
                     if self._obstacle_min_forward is None or value < self._obstacle_min_forward:
                         self._obstacle_min_forward = value
+                    lateral = obstacle.get("lateral")
+                    if lateral is not None and 0.0 < value <= 9.0:
+                        distance = abs(float(lateral))
+                        if (self._obstacle_close_lateral_min is None
+                                or distance < self._obstacle_close_lateral_min):
+                            self._obstacle_close_lateral_min = distance
         if control.debug.get("reason") == "obstacle_stop":
             self._obstacle_stop_frames += 1
+        avoidance = control.debug.get("avoidance") or {}
+        if avoidance.get("state") not in (None, "cruise"):
+            self._avoid_frames += 1
+            self._avoid_max_offset = max(
+                self._avoid_max_offset, float(avoidance.get("offset", 0.0)))
+        reason = avoidance.get("reason")
+        if reason == "start":
+            self._avoid_starts += 1
+        elif reason == "shift_complete":
+            self._avoid_passes += 1
+        elif reason == "complete":
+            self._avoid_completes += 1
+        if avoidance.get("aborted"):
+            self._avoid_aborts += 1
+        following = control.debug.get("following") or {}
+        state = following.get("state")
+        if state not in (None, "disabled", "cruise"):
+            self._follow_frames += 1
+            gap = following.get("gap")
+            if gap is not None:
+                self._follow_leader_frames += 1
+                gap_value = float(gap)
+                if self._follow_min_gap is None or gap_value < self._follow_min_gap:
+                    self._follow_min_gap = gap_value
+                if self._follow_max_gap is None or gap_value > self._follow_max_gap:
+                    self._follow_max_gap = gap_value
+            lead_speed = following.get("lead_speed")
+            if lead_speed is not None:
+                value = float(lead_speed)
+                if (self._follow_min_lead_speed is None
+                        or value < self._follow_min_lead_speed):
+                    self._follow_min_lead_speed = value
+                if (self._follow_max_lead_speed is None
+                        or value > self._follow_max_lead_speed):
+                    self._follow_max_lead_speed = value
+            if state == "hold":
+                self._follow_hold_frames += 1
+                if self._follow_prev_state != "hold":
+                    self._follow_holds += 1
+            if state == "lost":
+                self._follow_lost_frames += 1
+            if self._follow_prev_state == "hold" and state == "follow":
+                self._follow_resumes += 1
+            self._follow_prev_state = str(state)
+        if (control.mode == "stop"
+                and control.debug.get("reason") in ("lead_stop", "leader_lost")):
+            self._follow_stop_frames += 1
         self._frames += 1
         record = {
             "seq": seq,
@@ -190,6 +262,33 @@ class RunLogger:
                 "counts": self._obstacle_counts,
                 "min_forward_m": round(self._obstacle_min_forward, 3)
                 if self._obstacle_min_forward is not None else None,
+                "close_lateral_min_m": round(self._obstacle_close_lateral_min, 3)
+                if self._obstacle_close_lateral_min is not None else None,
+            },
+            "avoidance": {
+                "frames": self._avoid_frames,
+                "starts": self._avoid_starts,
+                "passes": self._avoid_passes,
+                "completes": self._avoid_completes,
+                "aborts": self._avoid_aborts,
+                "max_offset_m": round(self._avoid_max_offset, 3),
+            },
+            "following": {
+                "frames": self._follow_frames,
+                "leader_frames": self._follow_leader_frames,
+                "hold_frames": self._follow_hold_frames,
+                "lost_frames": self._follow_lost_frames,
+                "holds": self._follow_holds,
+                "resumes": self._follow_resumes,
+                "stop_frames": self._follow_stop_frames,
+                "min_gap_m": round(self._follow_min_gap, 3)
+                if self._follow_min_gap is not None else None,
+                "max_gap_m": round(self._follow_max_gap, 3)
+                if self._follow_max_gap is not None else None,
+                "lead_speed_min_mps": round(self._follow_min_lead_speed, 3)
+                if self._follow_min_lead_speed is not None else None,
+                "lead_speed_max_mps": round(self._follow_max_lead_speed, 3)
+                if self._follow_max_lead_speed is not None else None,
             },
             "confidence_mean": round(float(confidences.mean()), 4) if confidences.size else None,
             "confidence_p05": round(float(np.percentile(confidences, 5)), 4)
