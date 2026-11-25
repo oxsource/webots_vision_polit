@@ -1,13 +1,13 @@
 # Webots 视觉自动驾驶 Demo
 
-基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）均已完成。
+基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）、**E1/E2**（Webots traffic 道路表面、路缘、交通标志与停车区）均已完成。
 
 ## 快速验证（Makefile）
 
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 55 个单测
+make check        # py_compile + 56 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make regression   # 连续采集 400 帧并做回放黄金值对比
 make verify       # check + regression
@@ -33,7 +33,10 @@ make clean-artifacts    # 删除 server/artifacts（会删掉运行证据）
 client/
   webots.yaml                     # Webots R2025a 项目标记
   worlds/track.wbt                # 封闭环道（由 tools/gen_track.py 生成）
-  protos/                         # 本地化的 Car/AckermannVehicle/VehicleWheel/VehicleLights
+  protos/                         # 本地化 Car + 道路/交通标志资源
+  protos/road/                    # Road/StraightRoadSegment/CurvedRoadSegment + 纹理
+  protos/traffic/                 # Stop/SpeedLimit/Caution/Yield/ParkingLines
+  protos/appearances/             # Asphalt/Pavement + 纹理
   protos/VisionCar.proto          # 继承 Car，挂相机/GPS/IMU/Gyro
   controllers/autopilot/          # 20 Hz 取图 + TCP + Driver 执行 + 断连降级
   config/client.json
@@ -52,7 +55,7 @@ server/
   src/teleop.py
   src/logger.py
   tools/replay.py                 # 回放回归
-  tests/                          # 55 个单测
+  tests/                          # 56 个单测
 Makefile                          # check/smoke/regression/demo
 docs/
   design.md                       # 方案设计与落地记录
@@ -190,13 +193,32 @@ python3 server/src/main.py --speed 5 --fault freeze --fault-after 5 --fault-dura
 | `freeze` 4 s | 0.5 s 后锁存 `stale_frame` stop，结束后恢复，0 越界 |
 | `blur` severity 0.8 / 6 s | 白色边线仍可检测，全部 auto，0 越界 |
 
+## 场景升级 E1/E2（2026-11-25）
+
+在保持 `track.json` 的 4 m 单车道几何、白线位置和 server 感知参数不变的前提下，完成了道路与路边环境升级：
+
+- 道路表面改为本地化的 Webots `StraightRoadSegment` / `CurvedRoadSegment`，宽 4.4 m（4.0 m 车道 + 0.2 m 路肩），两侧带 0.8 m 人行道。
+- 增加 `StopSign`、`SpeedLimitSign`、`CautionSign`、`YieldSign`，位置由 `track.json` 的 `scenery.signs` 按弧长/左右侧生成。
+- 内场增加 `ParkingLines` 和 3 辆静态 `Car`（`controller "<none>"`，仅视觉/后续识别用）。
+- 交通灯、斑马线和动态车辆暂不加入；它们会影响交通规则或白线检测，留到后续阶段。
+
+验证结果：
+
+| 检查 | 结果 |
+| --- | --- |
+| 8 m/s headless smoke | 2.16 圈 / 505.7 m，0 越界，全部 auto，置信度均值 0.792，最大 GT 0.491 m |
+| 5 m/s headless smoke | 1.40 圈 / 327.5 m，0 越界，全部 auto，置信度均值 0.784 |
+| 400 帧回放回归 | `steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000 |
+
+一个实测注意点：Webots 默认浅色 `Pavement` 会进入白色车道掩码，导致置信度降到约 0.49、出现 21 帧越界；将人行道 `colorOverride` 调暗到 0.35 后恢复到 0.79 左右、0 越界。后续更换人行道材质时应保持其亮度低于 `lane.value_min`。
+
 ## 测试
 
 ```bash
 python3 -m unittest discover -s server/tests -v
 ```
 
-55 个用例覆盖协议/单位、环道几何、车道拟合与冷启动、Pure Pursuit 符号/限速、auto/manual 管线、安全门控、故障注入和回放对比。
+56 个用例覆盖协议/单位、环道几何与 scenery 配置、车道拟合与冷启动、Pure Pursuit 符号/限速、auto/manual 管线、安全门控、故障注入和回放对比。
 
 ## 已知事项
 
@@ -205,4 +227,6 @@ python3 -m unittest discover -s server/tests -v
 - 弯道内侧边线可能移出相机视野，单边推断使用 `line_bias=0.17 m` 标定；后轴偏移只用于诊断，不用于在线门控（短弧曲率噪声大）。
 - 8 m/s 下 p95 横向误差 0.41 m，尚未达到原定 0.3 m；提高转向增益到 1.08 会失稳，不建议直接调高。
 - `freeze` 依赖图像 hash 检测；图像持续不变 0.5 s 会锁存停车，直到画面恢复变化。
-- `track.wbt` 是生成文件，请不要手改；修改 `track/track.json` 后重新运行 `tools/gen_track.py`。
+- `track.wbt` 是生成文件，请不要手改；修改 `track/track.json` 的几何或 `scenery` 后重新运行 `tools/gen_track.py`。
+- `client/protos/road|traffic|appearances|geometries|street_furniture` 是本地化的 Webots traffic 资源，保留 Cyberbotics license 头；不要依赖 `webots://projects/...`，当前本机安装没有这些 PROTO 源文件。
+- 当前标志和静态车辆只做场景，不参与感知/控制；标志识别、动态交通和交通规则是后续工作。

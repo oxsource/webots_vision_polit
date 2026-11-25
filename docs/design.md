@@ -1,7 +1,7 @@
 # Webots 视觉自动驾驶 Demo — 初步设计
 
-- 状态：Draft v0.3（M1 视觉闭环已完成）
-- 日期：2026-11-24
+- 状态：Draft v0.5（M2 + E1/E2 场景升级已完成）
+- 日期：2026-11-25
 - 适用环境：Webots R2025a / macOS (Apple M4) / Python 3.11+（本机 3.14.7 已验证控制器可用）
 
 ## 决策摘要（2026-11-24）
@@ -9,7 +9,7 @@
 | 项 | 决策 | 说明 |
 | --- | --- | --- |
 | 算法路线 | **传统 CV 基线** | 当前目标是打通 client/server/控制链路；学习模型后续按需再评估 |
-| 场景 | **自建平路封闭环道** | 不依赖 `city.wbt` / `highway.wbt` / Road PROTO |
+| 场景 | **自建平路封闭环道 + 本地化 traffic 资产** | 4 m 单车道几何不变；Road 部件只做表面/路缘，标志与停车区由 `track.json` 的 `scenery` 生成 |
 | 训练环境 | **暂不搭建** | 当前不引入 PyTorch/ONNX |
 | 相机 | **640×480 @20 Hz** | 320×240 仅用于极简冒烟验证 |
 
@@ -148,7 +148,12 @@ one/
 │   │   ├── Car.proto
 │   │   ├── VehicleWheel.proto        # tireAppearance 改为纯 PBR，去掉贴图依赖
 │   │   ├── VehicleLights.proto
-│   │   └── VisionCar.proto           # 继承 Car，挂相机/GPS/IMU/Gyro
+│   │   ├── VisionCar.proto           # 继承 Car，挂相机/GPS/IMU/Gyro
+│   │   ├── road/                     # Road/StraightRoadSegment/CurvedRoadSegment
+│   │   ├── traffic/                  # 交通标志/ParkingLines
+│   │   ├── appearances/              # Asphalt/Pavement
+│   │   ├── geometries/               # Extrusion/TexturedParallelepiped
+│   │   └── street_furniture/         # Fence（CrashBarrier 依赖）
 │   ├── controllers/autopilot/
 │   │   ├── autopilot.py              # 采样 + 通信 + Driver 执行 + 降级
 │   │   ├── protocol.py               # 与服务端一致的帧编解码
@@ -170,7 +175,7 @@ one/
 │   │   ├── perception/lanes.py       # 地面 BEV + 车道拟合
 │   │   └── policy/pure_pursuit.py    # Pure Pursuit + 曲率限速
 │   ├── tools/replay.py               # 回放回归
-│   ├── tests/                        # 55 个单测
+│   ├── tests/                        # 56 个单测
 │   └── requirements.txt
 ├── docs/
 │   ├── design.md                     # 本文
@@ -196,7 +201,7 @@ one/
 
 ### 5.1 场景
 
-M1 使用自建的**平路封闭环道** `stadium_v1`，不依赖 Road PROTO。几何参数只写在 `track/track.json`，`tools/gen_track.py` 生成 `client/worlds/track.wbt`，server 用同一份 JSON 计算评测真值。
+当前使用自建的**平路封闭环道** `stadium_v1`。几何参数只写在 `track/track.json`，`tools/gen_track.py` 生成 `client/worlds/track.wbt`，server 用同一份 JSON 计算评测真值。E1/E2 保留 4 m 单车道中心线、白线位置和 server 感知参数，只升级道路表面和路边环境。
 
 | 参数 | 值 | 说明 |
 | --- | --- | --- |
@@ -206,13 +211,18 @@ M1 使用自建的**平路封闭环道** `stadium_v1`，不依赖 Road PROTO。�
 | 单圈长度 | 234.25 m | `2×70 + 2π×15` |
 | 车道宽 | 4.0 m | 单车道 |
 | 边线宽 | 0.18 m | 两侧连续白色实线，无中心虚线 |
-| 地面 | 120 m × 60 m | 深灰沥青色薄 `Box` |
+| 地面 | 120 m × 60 m | 深绿草地色薄 `Box`，作为物理地面 |
+| 道路表面 | 4 段 Road PROTO | 2 段直路 + 2 段半圆，宽 4.4 m（4.0 m 车道 + 0.2 m 路肩），两侧 0.8 m 人行道 |
+| 路边 | 4 个交通标志 + 停车区 | Stop/SpeedLimit/Caution/Yield，位置由 `scenery.signs` 按弧长/左右侧生成；内场 3 个停车位和 3 辆静态 Car |
 | 起点 | `(-20, 15)`，朝向 +X | 顶边直道中段，零速起步 |
 
-- 边线由约 0.9 m 间距的白色 `Box` 段拼接，略高于地面（11 mm 中心、20 mm 厚），避免 z-fighting，且不需要外部纹理。
+- 边线由约 0.9 m 间距的白色 `Box` 段拼接，略高于地面（11 mm 中心、20 mm 厚），避免 z-fighting，且不需要外部纹理。E1/E2 没有改这些盒子，因此车道几何、GT 与感知基线保持一致。
+- 道路使用本地化的 `StraightRoadSegment` / `CurvedRoadSegment`（以及 `Road`、`Asphalt`、`Pavement` 和纹理），不依赖 `webots://projects/...`。本机安装只有模板 PROTO，样例世界首次打开需联网；本地化后世界可离线加载。
+- 人行道使用 `Pavement { colorOverride 0.35 0.35 0.35 }` 压暗。实测默认浅色人行道会进入白色车道掩码，导致置信度降到约 0.49、出现 21 帧越界；调暗后恢复到约 0.79、0 越界。更换路缘/人行道材质时需保持亮度低于 `lane.value_min`。
+- 交通标志和静态车辆只做场景，尚未进入感知/控制。交通灯、斑马线和动态车辆留到后续阶段，避免白线/规则逻辑与当前单车道基线互相干扰。
 - 单车道路段不画中心虚线，避免把"车道中心"与"可跨越标线"混淆。
 - 相机视野内同时可见两侧边线时用双边拟合；弯道内侧边线可能移出视野，此时用"单边 + 4 m 车道宽先验"推断中心线（M1 实测弯道置信度约 0.55）。
-- 后续再增加 `city_demo.wbt`（复用官方 `city.wbt`）作为鲁棒性测试；它依赖较多外部资源，不纳入首期验收。
+- 后续再增加 `city_demo.wbt`（复用官方 `city.wbt`）作为鲁棒性测试；它依赖较多外部资源，不纳入首期验收。E1/E2 的 `scenery` 已把标志和停车区位置放进 `track.json`，后续可复用为标志/车辆识别标签。
 
 ### 5.2 车辆
 
@@ -484,7 +494,7 @@ while conn.open():
 
 ### 7.4 测试
 
-`server/tests` 共 55 个用例：
+`server/tests` 共 56 个用例：
 
 | 层级 | 内容 |
 | --- | --- |
@@ -664,6 +674,7 @@ python3 server/src/main.py --speed 5 --fault missing --fault-period 20
 | M0（已完成） | 骨架、协议、视频直通、键盘/固定指令遥控、断连急停 | 可运行的 client+server 最小闭环 | server 能看到实时画面；遥控可开可停；杀 server 能停车 | 0.5–1 天 |
 | M1（已完成） | 自建环道 + VisionCar + 车道检测 + Pure Pursuit | 视觉闭环 | 3 圈不越界，速度 5 m/s | 2–3 天 |
 | M2（已完成） | 回放/黄金值回归、冷启动增强、8 m/s 评测、故障注入 | 可评测 demo | 10 圈、8 m/s、0 越界；p95 横向误差 0.41 m，p95 时延 <5 ms | 1–2 天 |
+| E1/E2（已完成） | 本地化 Webots traffic 道路/标志资源，升级路面、人行道、标志和内场停车区 | 场景升级 | 8 m/s 2.16 圈、0 越界；400 帧回放偏差 0；标志/车辆暂不参与感知 | 1 天 |
 
 学习阶段不在当前排期；触发条件与候选路径见 8.6。
 
@@ -707,7 +718,7 @@ M2 已完成（2026-11-24），交付：
 - `policy/pure_pursuit.py`：`lat_accel_max=5.0`，8 m/s 下 R=15 m 弯道不被曲率限速；`steer_gain` 参数保留（默认 1.0，1.08 实测会失稳，已回退）。
 - `server/src/faults.py`：blur/noise/darken/occlude/black/missing/freeze 七种注入，按仿真时间调度；CLI `--fault*`。
 - `pipeline.py`：冻结帧（stale）、超速、航向漂移门控；持久故障**锁存** stop，避免每 0.5 s 停/走循环。
-- 55 个单测（新增故障注入、回放对比、冷启动、安全门控）。
+- 56 个单测（新增故障注入、回放对比、冷启动、安全门控、scenery 配置）。
 
 M2 实测（本机，Webots R2025a）：
 
@@ -750,12 +761,15 @@ M2 实测（本机，Webots R2025a）：
 | `freeze` 4 s | 0.5 s 后锁存 `stale_frame` stop，故障结束后恢复，0 越界 |
 | `blur` severity 0.8 / 6 s | 白色边线仍可检测，全部 auto，0 越界 |
 
+**E1/E2 场景升级（2026-11-25）**：保留 `stadium_v1` 的 4 m 单车道几何和白线位置，本地化 `Road`/`StraightRoadSegment`/`CurvedRoadSegment`/`Asphalt`/`Pavement` 及 `StopSign`/`SpeedLimitSign`/`CautionSign`/`YieldSign`/`ParkingLines`；路面宽 4.4 m（含 0.2 m 路肩），两侧 0.8 m 人行道，内场 3 个停车位和 3 辆静态 `Car`。8 m/s headless smoke：2.16 圈 / 505.7 m，0 越界，置信度均值 0.792，最大 GT 0.491 m；400 帧回放所有对比字段偏差 0。初始浅色人行道会污染白色车道掩码（置信度约 0.49、21 帧越界），已通过 `Pavement { colorOverride 0.35 0.35 0.35 }` 压暗解决。标志、静态车辆、交通灯和斑马线目前只做场景，不进入感知/控制。
+
 M2 未达成的原定指标：p95 横向误差 ≤0.3 m（实际 0.41 m），主要来自 15 m 半径弯道的稳态外侧偏差和曲线出口残余偏移；8 m/s 下 0 越界和 10 圈连续行驶已满足功能验收。M3 建议：
 
 1. 车道中心模型从二次多项式升级为圆弧/样条，减少弯道曲率偏差；或引入双边全线检测。
 2. 用辨识/前馈补偿车辆的稳态不足转向，而不是简单提高转向增益（1.08 已验证会失稳）。
 3. 加入双闪/灯光提示与在线 GT 隔离校验；扩充噪声、暗光、强阴影等故障集。
 4. 将回放回归接入脚本化 CI（固定采数片段 + 小容差）。
+5. E3：动态车辆、交通灯/斑马线和标志/车辆识别；`track.json` 的 `scenery` 已预留标志与停车区位置，可作为识别标签来源。
 
 ## 附录 A：最小验证记录（2026-11-24）
 

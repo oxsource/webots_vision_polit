@@ -13,5 +13,30 @@
   "ground": {
     "size_x": 120.0,
     "size_y": 60.0
+  },
+  "scenery": {
+    "road": {
+      "shoulder_width": 0.2,
+      "sidewalk_width": 0.8,
+      "sidewalk_height": 0.15,
+      "number_of_lanes": 1
+    },
+    "signs": [
+      {"type": "stop", "s": 24.0, "side": "right", "offset": 4.0},
+      {"type": "speed_limit", "s": 52.0, "side": "right", "offset": 4.0, "speed": 30},
+      {"type": "caution", "s": 92.0, "side": "right", "offset": 4.0,
+       "image": "textures/signs/us/right_curve.jpg"},
+      {"type": "yield", "s": 150.0, "side": "left", "offset": 4.0},
+      {"type": "speed_limit", "s": 215.0, "side": "right", "offset": 4.0, "speed": 30}
+    ],
+    "parking": {
+      "enabled": true,
+      "center": [-10.0, 0.0],
+      "yaw": 0.0,
+      "spaces": 3,
+      "length": 4.8,
+      "width": 2.4,
+      "cars": true
+    }
   }
 }

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,12 +31,14 @@ class Track:
     start_yaw: float
     ground_x: float = 120.0
     ground_y: float = 60.0
+    scenery: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> "Track":
         data = json.loads(Path(path or TRACK_PATH).read_text(encoding="utf-8"))
         start = data.get("start", {})
         ground = data.get("ground", {})
+        scenery = data.get("scenery", {})
         return cls(
             name=data.get("name", "track"),
             lane_width=float(data.get("lane_width", 4.0)),
@@ -48,6 +50,7 @@ class Track:
             start_yaw=float(start.get("yaw", 0.0)),
             ground_x=float(ground.get("size_x", 120.0)),
             ground_y=float(ground.get("size_y", 60.0)),
+            scenery=scenery if isinstance(scenery, dict) else {},
         )
 
     @property

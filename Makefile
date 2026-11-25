@@ -46,7 +46,7 @@ RUN         ?= $(shell ls -dt server/artifacts/run_*/replay_report.json 2>/dev/n
 help:
 	@echo "Webots vision autopilot"
 	@echo ""
-	@echo "  make check             py_compile + 55 unit tests"
+	@echo "  make check             py_compile + 56 unit tests"
 	@echo "  make smoke             headless server+Webots ~12 s, prints metrics"
 	@echo "  make regression        record 400 frames + replay golden comparison"
 	@echo "  make verify            check + regression"

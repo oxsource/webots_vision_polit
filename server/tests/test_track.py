@@ -39,6 +39,14 @@ class TrackTests(unittest.TestCase):
         right = samples.locate(self.track.start_x, self.track.start_y - 0.5)
         self.assertAlmostEqual(right["e"], -0.5, places=6)
 
+    def test_scenery_config(self):
+        scenery = self.track.scenery
+        self.assertIn("road", scenery)
+        self.assertIn("signs", scenery)
+        self.assertGreaterEqual(len(scenery["signs"]), 1)
+        self.assertTrue(scenery["parking"]["enabled"])
+        self.assertGreaterEqual(scenery["parking"]["spaces"], 1)
+
     def test_evaluator_progress_and_lap(self):
         evaluator = TrackEvaluator(self.track)
         evaluator.update(self.track.start_x, self.track.start_y)
