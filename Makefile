@@ -19,6 +19,8 @@ PYTHON      ?= python3
 WEBOTS_HOME ?= /Applications/Webots.app/Contents
 WEBOTS      ?= $(WEBOTS_HOME)/MacOS/webots
 WORLD       ?= client/worlds/track.wbt
+OBSTACLE_WORLD ?= client/worlds/track_obstacle.wbt
+OBSTACLE_SCENARIO ?= track/scenarios/e31_static.json
 HOST        ?= 127.0.0.1
 PORT        ?= 8765
 WEBOTS_PORT ?= 1371
@@ -28,6 +30,7 @@ MODE        ?= realtime
 RECORD_MAX  ?= 400
 REG_SECONDS ?= 12
 SMOKE_SECONDS ?= 12
+OBSTACLE_SECONDS ?= 15
 FAULT       ?= black
 FAULT_AFTER ?= 5
 FAULT_DURATION ?= 4
@@ -39,15 +42,18 @@ WEBOTS_LOG  ?= /tmp/vision-autopilot-webots.log
 TIMEOUT     ?= $(shell command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null)
 RUN         ?= $(shell ls -dt server/artifacts/run_*/replay_report.json 2>/dev/null | head -1 | xargs -n1 dirname 2>/dev/null)
 
-.PHONY: help deps compile test check gen-track server server-manual fault record \
-        webots webots-fast demo smoke regression verify replay artifacts \
+.PHONY: help deps compile test check gen-track gen-obstacle server server-manual fault record \
+        webots webots-fast demo demo-obstacle smoke smoke-obstacle regression verify replay artifacts \
         clean clean-artifacts
 
 help:
 	@echo "Webots vision autopilot"
 	@echo ""
-	@echo "  make check             py_compile + 59 unit tests"
+	@echo "  make check             py_compile + 71 unit tests"
 	@echo "  make smoke             headless server+Webots ~12 s, prints metrics"
+	@echo "  make smoke-obstacle    static cone/car scenario, checks obstacle stop"
+	@echo "  make gen-obstacle      regenerate $(OBSTACLE_WORLD)"
+	@echo "  make demo-obstacle     server + Webots GUI with static obstacles"
 	@echo "  make regression        record 400 frames + replay golden comparison"
 	@echo "  make verify            check + regression"
 	@echo "  make demo              server (SPEED=$(SPEED)) + Webots GUI in one command"
@@ -81,6 +87,9 @@ check: compile test
 gen-track:
 	@$(PYTHON) tools/gen_track.py
 
+gen-obstacle:
+	@$(PYTHON) tools/gen_track.py --scenario $(OBSTACLE_SCENARIO) --out $(OBSTACLE_WORLD)
+
 server:
 	@$(PYTHON) server/src/main.py --host $(HOST) --port $(PORT) --speed $(SPEED)
 
@@ -106,6 +115,9 @@ webots:
 webots-fast:
 	@WEBOTS_HOME=$(WEBOTS_HOME) $(WEBOTS) --batch --mode=fast --stdout --stderr \
 		--port=$(WEBOTS_PORT) $(WORLD)
+
+demo-obstacle:
+	@$(MAKE) demo WORLD=$(OBSTACLE_WORLD)
 
 demo:
 	@echo "server -> $(SERVER_LOG); Webots mode=$(MODE) speed=$(SPEED)"
@@ -137,6 +149,30 @@ smoke:
 gt=m.get('ground_truth') or {}; ok=m['frames']>100 and gt.get('laps',0)>0.05; \
 print('SMOKE', 'PASS' if ok else 'FAIL', 'frames=%d laps=%.2f off_lane=%d' % \
 (m['frames'], gt.get('laps',0.0), gt.get('off_lane_frames',0))); \
+sys.exit(0 if ok else 1)"
+
+smoke-obstacle:
+	@test -n "$(TIMEOUT)" || { echo "timeout not found: brew install coreutils or set TIMEOUT=/path/to/timeout"; exit 1; }
+	@echo "== obstacle smoke: server + Webots $(OBSTACLE_SECONDS)s =="
+	@prev=$$(ls -dt server/artifacts/run_* 2>/dev/null | head -1); \
+	$(PYTHON) server/src/main.py --host $(HOST) --port $(PORT) --speed $(SPEED) \
+		--no-frames > $(SERVER_LOG) 2>&1 & \
+	spid=$$!; trap 'kill $$spid 2>/dev/null' EXIT INT TERM; \
+	sleep 2; \
+	WEBOTS_HOME=$(WEBOTS_HOME) $(TIMEOUT) $(OBSTACLE_SECONDS) $(WEBOTS) \
+		--batch --mode=fast --stdout --stderr --port=$(WEBOTS_PORT) $(OBSTACLE_WORLD) \
+		> $(WEBOTS_LOG) 2>&1 || true; \
+	sleep 1; kill -TERM $$spid 2>/dev/null; wait $$spid 2>/dev/null || true; \
+	RUN=$$(ls -dt server/artifacts/run_* 2>/dev/null | head -1); \
+	test -n "$$RUN" && test "$$RUN" != "$$prev" || { echo "smoke-obstacle: no new run"; exit 1; }; \
+	echo "obstacle run: $$RUN"; \
+	$(PYTHON) -c "import json,sys; m=json.load(open('$$RUN/metrics.json')); \
+gt=m.get('ground_truth') or {}; obs=m.get('obstacles') or {}; \
+ok=m['frames']>100 and obs.get('frames',0)>0 and obs.get('stop_frames',0)>0 \
+and gt.get('off_lane_frames',0)==0; \
+print('SMOKE-OBSTACLE', 'PASS' if ok else 'FAIL', 'frames=%d stop=%d car=%s cone=%s off_lane=%d' % \
+(m['frames'], obs.get('stop_frames',0), (obs.get('counts') or {}).get('car',0), \
+(obs.get('counts') or {}).get('cone',0), gt.get('off_lane_frames',0))); \
 sys.exit(0 if ok else 1)"
 
 regression:

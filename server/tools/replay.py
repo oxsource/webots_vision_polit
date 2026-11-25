@@ -107,6 +107,7 @@ def build_pipeline(config: dict) -> Pipeline:
         lane=config.get("lane"),
         policy=config.get("policy"),
         safety=config.get("safety"),
+        obstacle=config.get("obstacle"),
     )
 
 

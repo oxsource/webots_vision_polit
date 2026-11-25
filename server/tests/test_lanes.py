@@ -36,6 +36,12 @@ class CameraModelTests(unittest.TestCase):
         self.assertGreater(v_near, v_far)
         self.assertGreater(v_far, 0.0)
         self.assertLess(v_far, self.model.cy)
+    def test_unproject_ground_roundtrip(self):
+        for x, y in ((7.0, 0.0), (18.0, -1.75), (20.0, 3.5)):
+            u, v = self.model.project(x, y)
+            gx, gy = self.model.unproject(u, v)
+            self.assertAlmostEqual(gx, x, places=5)
+            self.assertAlmostEqual(gy, y, places=5)
 
 
 class BEVTests(unittest.TestCase):

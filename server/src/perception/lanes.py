@@ -70,6 +70,20 @@ class CameraModel:
         v = self.cy - self.fy * cam_z / cam_x
         return (u, v)
 
+    def unproject(self, u: float, v: float,
+                  z: float = 0.0) -> tuple[float, float]:
+        """Intersect the pixel ray with the horizontal plane ``z``."""
+        cam_x = 1.0
+        cam_y = (self.cx - u) / self.fx
+        cam_z = (self.cy - v) / self.fy
+        px = self._cp * cam_x + self._sp * cam_z
+        py = cam_y
+        pz = -self._sp * cam_x + self._cp * cam_z
+        if pz >= -1e-6:
+            return (float("nan"), float("nan"))
+        t = (z - self.mount_z) / pz
+        return (self.mount_x + t * px, t * py)
+
 
 @dataclass
 class GroundBEV:

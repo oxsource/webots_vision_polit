@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E3.0 server: camera -> lane detection -> Pure Pursuit -> TCP control.
+"""E3.1 server: camera -> lane/obstacle detection -> Pure Pursuit/follow-stop -> TCP control.
 
 Run from anywhere:
     python3 server/src/main.py --speed 0
@@ -77,6 +77,15 @@ def load_config() -> dict:
             "overspeed_margin_mps": 2.0, "overspeed_hold_s": 1.0,
             "stale_frame_s": 0.5,
         },
+        "obstacle": {
+            "enabled": True,
+            "min_forward_m": 6.0, "max_forward_m": 22.0,
+            "max_abs_lateral_m": 4.2,
+            "path_margin_m": 0.25, "stop_distance_m": 8.0,
+            "slow_distance_m": 20.0, "decel_mps2": 3.0,
+            "memory_s": 0.25, "draw_debug": True,
+            "classes": {},
+        },
         "fault": {
             "mode": "none", "start_s": 0.0, "duration_s": 0.0,
             "severity": 0.5, "side": "right", "period": 30, "seed": 7,
@@ -93,7 +102,7 @@ def load_config() -> dict:
 
 
 def parse_args(config: dict) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Webots vision autopilot E3.0 server")
+    parser = argparse.ArgumentParser(description="Webots vision autopilot E3.1 server")
     parser.add_argument("--host", default=config["host"])
     parser.add_argument("--port", type=int, default=config["port"])
     parser.add_argument("--speed", type=float, default=config["start_speed"],
@@ -297,6 +306,7 @@ def main() -> None:
         lane=config.get("lane"),
         policy=config.get("policy"),
         safety=config.get("safety"),
+        obstacle=config.get("obstacle"),
     )
     mode = "manual" if args.manual else str(config.get("start_mode", "auto"))
     teleop = TeleopState(

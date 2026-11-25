@@ -1,0 +1,18 @@
+{
+  "name": "e31_cone",
+  "description": "E3.1 cone stop: orange cone blocks the right lane; blue car is in the adjacent left lane as a distractor.",
+  "obstacles": [
+    {
+      "type": "cone",
+      "s": 55.0,
+      "lane": 0,
+      "name": "e31_cone_blocker"
+    },
+    {
+      "type": "car",
+      "s": 55.0,
+      "lane": 1,
+      "name": "e31_cone_distractor_car"
+    }
+  ]
+}

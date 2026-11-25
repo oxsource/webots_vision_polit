@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from perception.lanes import LaneObservation  # noqa: E402
+from perception.obstacles import ObstacleObservation  # noqa: E402
 from pipeline import Pipeline, TeleopCommand  # noqa: E402
 from policy.pure_pursuit import PolicyOutput  # noqa: E402
 from safety import clamp, rate_limit  # noqa: E402
@@ -33,6 +34,20 @@ class StubDetector:
         return self.obs
 
 
+class StubObstacleDetector:
+    def __init__(self, observations=None, error=None):
+        self.observations = observations or []
+        self.error = error
+
+    def detect(self, frame, sim_time=None):
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.observations
+
+    def draw(self, vis, observations):
+        return vis
+
+
 class StubController:
     def __init__(self, steer=0.1, speed=4.0):
         self.steer = steer
@@ -47,12 +62,14 @@ class StubController:
         self.resets += 1
 
 
-def make_pipeline(detector=None, controller=None):
+def make_pipeline(detector=None, controller=None, obstacle=None,
+                  obstacle_detector=None):
     return Pipeline(
         max_speed=15.0, max_steer=0.6, speed_limit=8.0,
         camera={"width": 640, "height": 480},
         lane={}, policy={}, safety={"stop_confidence": 0.12, "stop_hold_s": 0.6},
-        detector=detector, controller=controller,
+        obstacle=obstacle, detector=detector, controller=controller,
+        obstacle_detector=obstacle_detector,
     )
 
 
@@ -154,6 +171,95 @@ class PipelineTests(unittest.TestCase):
         stop = pipeline.step(self.frame, {"sim_time": 0.7, "v": 3.0}, teleop)
         self.assertEqual(stop.mode, "stop")
         self.assertEqual(stop.debug["reason"], "low_confidence")
+
+    def obstacle_cfg(self):
+        return {
+            "enabled": True,
+            "stop_distance_m": 8.0,
+            "slow_distance_m": 20.0,
+            "decel_mps2": 3.0,
+            "path_margin_m": 0.25,
+        }
+
+    def lane_obs(self):
+        return LaneObservation(valid=True, e=0.0, psi=0.0, kappa=0.0,
+                               confidence=0.9, reference_x=7.0)
+
+    def test_obstacle_follow_caps_target(self):
+        obstacle = ObstacleObservation(
+            kind="cone", forward=10.0, lateral=0.0, width=0.45,
+            confidence=0.9)
+        pipeline = make_pipeline(
+            StubDetector(self.lane_obs()), StubController(speed=4.0),
+            obstacle=self.obstacle_cfg(),
+            obstacle_detector=StubObstacleDetector([obstacle]))
+        control = pipeline.step(
+            self.frame, {"sim_time": 0.0, "v": 3.0},
+            TeleopCommand(speed=8.0, mode="auto"))
+        self.assertEqual(control.mode, "follow")
+        self.assertAlmostEqual(control.debug["target"], 3.464, delta=0.01)
+        self.assertEqual(control.debug["obstacle"]["kind"], "cone")
+
+    def test_obstacle_stop(self):
+        obstacle = ObstacleObservation(
+            kind="car", forward=7.5, lateral=0.0, width=1.8,
+            confidence=0.9)
+        pipeline = make_pipeline(
+            StubDetector(self.lane_obs()), StubController(),
+            obstacle=self.obstacle_cfg(),
+            obstacle_detector=StubObstacleDetector([obstacle]))
+        control = pipeline.step(
+            self.frame, {"sim_time": 0.0, "v": 3.0},
+            TeleopCommand(speed=8.0, mode="auto"))
+        self.assertEqual(control.mode, "stop")
+        self.assertEqual(control.debug["reason"], "obstacle_stop")
+        self.assertEqual(control.brake, 1.0)
+
+    def test_adjacent_obstacle_is_ignored(self):
+        obstacle = ObstacleObservation(
+            kind="cone", forward=10.0, lateral=3.5, width=0.45,
+            confidence=0.9)
+        pipeline = make_pipeline(
+            StubDetector(self.lane_obs()), StubController(speed=4.0),
+            obstacle=self.obstacle_cfg(),
+            obstacle_detector=StubObstacleDetector([obstacle]))
+        control = pipeline.step(
+            self.frame, {"sim_time": 0.0, "v": 3.0},
+            TeleopCommand(speed=8.0, mode="auto"))
+        self.assertEqual(control.mode, "auto")
+        self.assertEqual(control.debug["target"], 8.0)
+
+    def test_obstacle_stop_latches_after_detection_lost(self):
+        obstacle = ObstacleObservation(
+            kind="car", forward=7.5, lateral=0.0, width=1.8,
+            confidence=0.9)
+        detector = StubObstacleDetector([obstacle])
+        pipeline = make_pipeline(
+            StubDetector(self.lane_obs()), StubController(),
+            obstacle=self.obstacle_cfg(),
+            obstacle_detector=detector)
+        first = pipeline.step(
+            self.frame, {"sim_time": 0.0, "v": 3.0},
+            TeleopCommand(speed=8.0, mode="auto"))
+        self.assertEqual(first.mode, "stop")
+        detector.observations = []
+        second = pipeline.step(
+            np.full((480, 640, 3), 1, np.uint8), {"sim_time": 0.05, "v": 0.0},
+            TeleopCommand(speed=8.0, mode="auto"))
+        self.assertEqual(second.mode, "stop")
+        self.assertEqual(second.debug["reason"], "obstacle_stop")
+        self.assertTrue(second.debug.get("latched"))
+
+    def test_obstacle_perception_error_stops(self):
+        pipeline = make_pipeline(
+            StubDetector(self.lane_obs()), StubController(),
+            obstacle=self.obstacle_cfg(),
+            obstacle_detector=StubObstacleDetector(error="boom"))
+        control = pipeline.step(
+            self.frame, {"sim_time": 0.0, "v": 3.0},
+            TeleopCommand(speed=8.0, mode="auto"))
+        self.assertEqual(control.mode, "stop")
+        self.assertEqual(control.debug["reason"], "obstacle_perception_error")
 
 
 if __name__ == "__main__":

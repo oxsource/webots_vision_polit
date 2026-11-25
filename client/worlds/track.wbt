@@ -13,6 +13,7 @@ EXTERNPROTO "../protos/traffic/CautionSign.proto"
 EXTERNPROTO "../protos/traffic/CautionPanel.proto"
 EXTERNPROTO "../protos/traffic/YieldSign.proto"
 EXTERNPROTO "../protos/traffic/ParkingLines.proto"
+EXTERNPROTO "../protos/traffic/TrafficCone.proto"
 
 WorldInfo {
   basicTimeStep 10
@@ -4013,6 +4014,8 @@ SpeedLimitSign {
   height 2.000
   signBoards [ SpeedLimitPanel { signImage "../protos/traffic/textures/signs/us/speed_limit_30.jpg" translation 0.023 0 0 } ]
 }
+
+# Scenario-only static obstacles
 
 VisionCar {
   translation -20.000 13.250 0.4

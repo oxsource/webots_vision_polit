@@ -12,6 +12,7 @@ No perception or planning here; those live in server/.
 from __future__ import annotations
 
 import json
+import select
 import socket
 import time
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ import numpy as np
 from vehicle import Driver
 
 from protocol import (CONTROL, ERROR, FRAME, HELLO, HELLO_ACK, VERSION,
-                      ProtocolError, recv_message, send_message)
+                      Message, ProtocolError, recv_message, send_message)
 from units import kmh_to_mps, mps_to_kmh
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -39,7 +40,7 @@ DEFAULTS = {
     "control": {
         "hz": 20,
         "jpeg_quality": 80,
-        "reply_timeout_s": 0.1,
+        "reply_timeout_s": 0.25,
         "stop_after_s": 1.0,
         "max_speed": 8.0,
         "max_steer": 0.6,
@@ -105,14 +106,45 @@ def safe_command(now: float, last_ok: float, last_cmd: Command,
     if age <= reply_timeout:
         return last_cmd
     if age >= stop_after:
-        return STOP
+        # Keep the last steering angle while braking. Centring the wheel during
+        # a transient stall on a curve makes the car drive straight off track.
+        return Command(
+            speed=0.0,
+            steer=last_cmd.steer,
+            brake=1.0,
+            mode="stop",
+        )
     fade = 1.0 - (age - reply_timeout) / max(stop_after - reply_timeout, 1e-6)
     return Command(
         speed=last_cmd.speed * fade,
-        steer=last_cmd.steer * fade,
+        steer=last_cmd.steer,
         brake=max(last_cmd.brake, 1.0 - fade),
         mode="degraded",
     )
+
+
+def wait_for_control(sock: socket.socket, seq: int,
+                     timeout: float) -> Message | None:
+    """Wait for one complete control message without consuming partial data.
+
+    A server stall can make a reply arrive after the normal control period.
+    We use select() for the wait, then allow a larger read timeout for the
+    already-started message. Stale replies from an earlier frame are dropped.
+    """
+    deadline = time.monotonic() + max(timeout, 0.0)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return None
+        ready, _, _ = select.select([sock], [], [], remaining)
+        if not ready:
+            return None
+        msg = recv_message(sock, timeout=max(0.5, remaining))
+        if msg.msg_type == ERROR:
+            raise RuntimeError(msg.header.get("message", "server error"))
+        if msg.msg_type == CONTROL and msg.seq == seq:
+            return msg
+        # Drop a late/older control and continue waiting for this frame.
 
 
 def connect_and_handshake(config: dict, hello: dict) -> socket.socket:
@@ -218,6 +250,8 @@ def main() -> None:
     stat_start = time.monotonic()
     stat_ok = 0
     last_mode = None
+    pending_seq: int | None = None
+    pending_sent_at = 0.0
 
     try:
         while driver.step() != -1:
@@ -238,59 +272,78 @@ def main() -> None:
                     next_connect = now + float(config["server"]["retry_interval_s"])
 
             if sock is not None:
-                raw = camera.getImage()
-                if raw is None or len(raw) != width * height * 4:
-                    bad_frames += 1
-                    if bad_frames == 1 or bad_frames % 20 == 0:
-                        print(f"[client] bad camera frame (count={bad_frames})", flush=True)
-                else:
-                    bgra = np.frombuffer(raw, np.uint8).reshape(height, width, 4)
-                    bgr = bgra[..., :3]
-                    ok, jpg = cv2.imencode(
-                        ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
-                    if not ok:
+                if pending_seq is None:
+                    raw = camera.getImage()
+                    if raw is None or len(raw) != width * height * 4:
                         bad_frames += 1
+                        if bad_frames == 1 or bad_frames % 20 == 0:
+                            print(f"[client] bad camera frame (count={bad_frames})", flush=True)
                     else:
-                        seq += 1
-                        header = {
-                            "sim_time": float(driver.getTime()),
-                            "v": kmh_to_mps(float(driver.getCurrentSpeed())),
-                            "steer": float(driver.getSteeringAngle()),
-                            "yaw_rate": float(gyro.getValues()[2]) if gyro else 0.0,
-                            "enc": "jpeg",
-                        }
-                        if gps is not None:
-                            header["gps"] = [float(v) for v in gps.getValues()]
-                        if imu is not None:
-                            header["yaw"] = float(imu.getRollPitchYaw()[2])
-                        if left_steer_sensor is not None and right_steer_sensor is not None:
-                            header["steer_measured"] = 0.5 * (
-                                float(left_steer_sensor.getValue())
-                                + float(right_steer_sensor.getValue()))
+                        bgra = np.frombuffer(raw, np.uint8).reshape(height, width, 4)
+                        bgr = bgra[..., :3]
+                        ok, jpg = cv2.imencode(
+                            ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+                        if not ok:
+                            bad_frames += 1
+                        else:
+                            seq += 1
+                            header = {
+                                "sim_time": float(driver.getTime()),
+                                "v": kmh_to_mps(float(driver.getCurrentSpeed())),
+                                "steer": float(driver.getSteeringAngle()),
+                                "yaw_rate": float(gyro.getValues()[2]) if gyro else 0.0,
+                                "enc": "jpeg",
+                            }
+                            if gps is not None:
+                                header["gps"] = [float(v) for v in gps.getValues()]
+                            if imu is not None:
+                                header["yaw"] = float(imu.getRollPitchYaw()[2])
+                            if left_steer_sensor is not None and right_steer_sensor is not None:
+                                header["steer_measured"] = 0.5 * (
+                                    float(left_steer_sensor.getValue())
+                                    + float(right_steer_sensor.getValue()))
+                            try:
+                                send_message(sock, FRAME, seq, header, jpg.tobytes())
+                                pending_seq = seq
+                                pending_sent_at = time.perf_counter()
+                            except (ConnectionError, OSError) as exc:
+                                print(f"[client] send error: {exc}", flush=True)
+                                try:
+                                    sock.close()
+                                finally:
+                                    sock = None
+                                pending_seq = None
+                                next_connect = time.monotonic() + float(
+                                    config["server"]["retry_interval_s"])
 
-                        t0 = time.perf_counter()
-                        try:
-                            send_message(sock, FRAME, seq, header, jpg.tobytes())
-                            while True:
-                                msg = recv_message(sock, timeout=reply_timeout)
-                                if msg.msg_type == CONTROL and msg.seq == seq:
-                                    last_cmd = parse_control(msg.header)
-                                    last_ok = time.monotonic()
-                                    rtt_ms = (time.perf_counter() - t0) * 1000.0
-                                    stat_ok += 1
-                                    break
-                                if msg.msg_type == ERROR:
-                                    raise RuntimeError(
-                                        msg.header.get("message", "server error"))
-                        except (socket.timeout, ConnectionError, ProtocolError,
-                                OSError, RuntimeError) as exc:
-                            print(f"[client] link error: {exc}", flush=True)
+                if sock is not None and pending_seq is not None:
+                    try:
+                        msg = wait_for_control(sock, pending_seq, reply_timeout)
+                        if msg is not None:
+                            last_cmd = parse_control(msg.header)
+                            last_ok = time.monotonic()
+                            rtt_ms = (time.perf_counter() - pending_sent_at) * 1000.0
+                            stat_ok += 1
+                            pending_seq = None
+                        elif time.monotonic() - last_ok >= stop_after:
+                            print("[client] no control reply; reconnecting", flush=True)
                             try:
                                 sock.close()
                             finally:
                                 sock = None
+                            pending_seq = None
                             next_connect = time.monotonic() + float(
                                 config["server"]["retry_interval_s"])
+                    except (socket.timeout, ConnectionError, ProtocolError,
+                            OSError, RuntimeError) as exc:
+                        print(f"[client] link error: {exc}", flush=True)
+                        try:
+                            sock.close()
+                        finally:
+                            sock = None
+                        pending_seq = None
+                        next_connect = time.monotonic() + float(
+                            config["server"]["retry_interval_s"])
 
             now = time.monotonic()
             cmd = safe_command(now, last_ok, last_cmd, reply_timeout, stop_after)

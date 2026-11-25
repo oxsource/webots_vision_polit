@@ -12,6 +12,8 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
+import json
 import math
 import sys
 from pathlib import Path
@@ -293,7 +295,79 @@ def parking_blocks(track: Track) -> list[str]:
     return out
 
 
-def build_world(track: Track) -> str:
+def obstacle_blocks(track: Track, scenario: dict | None) -> list[str]:
+    """Add scenario-only static obstacles without changing the base track."""
+    if not isinstance(scenario, dict):
+        return []
+    obstacles = scenario.get("obstacles", [])
+    if not isinstance(obstacles, list):
+        return []
+    out: list[str] = []
+    for index, spec in enumerate(obstacles):
+        if not isinstance(spec, dict):
+            continue
+        kind = str(spec.get("type", "")).strip().lower()
+        s = float(spec.get("s", 0.0))
+        lane = int(spec.get("lane", track.start_lane))
+        x, y, yaw, _ = track.lane_pose(s, lane)
+        name = str(spec.get("name", f"obstacle_{kind}_{index:02d}"))
+        if kind == "cone":
+            scale = float(spec.get("scale", 1.0))
+            out.append(
+                "TrafficCone {\n"
+                f"  translation {x:.4f} {y:.4f} 0.005\n"
+                f"  rotation 0 0 1 {yaw:.5f}\n"
+                f"  name \"{name}\"\n"
+                f"  scale {scale:.3f}\n"
+                "}"
+            )
+        elif kind == "car":
+            # The Car PROTO provides wheels/kinematics; a blue body makes the
+            # E3.1 colour detector observable without using Camera.recognition.
+            out.append(
+                "Car {\n"
+                f"  translation {x:.4f} {y:.4f} 0.4\n"
+                f"  rotation 0 0 1 {yaw:.5f}\n"
+                f"  name \"{name}\"\n"
+                "  model \"static obstacle car\"\n"
+                "  controller \"<none>\"\n"
+                "  synchronization FALSE\n"
+                "  supervisor FALSE\n"
+                "  window \"<none>\"\n"
+                "  wheelbase 2.6\n"
+                "  trackFront 1.55\n"
+                "  trackRear 1.55\n"
+                "  time0To100 8\n"
+                "  maxVelocity 30\n"
+                "  brakeCoefficient 700\n"
+                "  recognitionColors [ 0.06 0.25 0.85 ]\n"
+                "  extensionSlot [\n"
+                "    Pose {\n"
+                "      translation 1.35 0 -0.05\n"
+                "      children [ Shape { appearance PBRAppearance { "
+                "baseColor 0.06 0.25 0.85 roughness 0.45 metalness 0 } "
+                "geometry Box { size 3.6 1.65 0.70 } } ]\n"
+                "    }\n"
+                "  ]\n"
+                "  boundingObject Group {\n"
+                "    children [\n"
+                "      Pose {\n"
+                "        translation 1.35 0 0.55\n"
+                "        children [ Box { size 3.4 1.5 0.6 } ]\n"
+                "      }\n"
+                "    ]\n"
+                "  }\n"
+                "  physics Physics {\n"
+                "    density -1\n"
+                "    mass 900\n"
+                "    centerOfMass [ 1.35 0 0.55 ]\n"
+                "  }\n"
+                "}"
+            )
+    return out
+
+
+def build_world(track: Track, scenario: dict | None = None) -> str:
     start_x, start_y, _ = track.start_pose()
     parts = [
         "#VRML_SIM R2025a utf8",
@@ -313,6 +387,7 @@ def build_world(track: Track) -> str:
         'EXTERNPROTO "../protos/traffic/CautionPanel.proto"',
         'EXTERNPROTO "../protos/traffic/YieldSign.proto"',
         'EXTERNPROTO "../protos/traffic/ParkingLines.proto"',
+        'EXTERNPROTO "../protos/traffic/TrafficCone.proto"',
         "",
         "WorldInfo {",
         "  basicTimeStep 10",
@@ -361,6 +436,9 @@ def build_world(track: Track) -> str:
         "# Roadside traffic signs",
         *sign_blocks(track),
         "",
+        "# Scenario-only static obstacles",
+        *obstacle_blocks(track, scenario),
+        "",
         "VisionCar {",
         f"  translation {start_x:.3f} {start_y:.3f} 0.4",
         f"  rotation 0 0 1 {track.start_yaw:.5f}",
@@ -372,12 +450,26 @@ def build_world(track: Track) -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate a Webots track world")
+    parser.add_argument("--scenario", type=Path, default=None,
+                        help="optional scenario JSON with static obstacles")
+    parser.add_argument("--out", type=Path, default=WORLD_PATH,
+                        help=f"output world (default: {WORLD_PATH})")
+    args = parser.parse_args()
+
     track = Track.load()
-    WORLD_PATH.parent.mkdir(parents=True, exist_ok=True)
-    WORLD_PATH.write_text(build_world(track), encoding="utf-8")
+    scenario = None
+    if args.scenario is not None:
+        scenario = json.loads(args.scenario.read_text(encoding="utf-8"))
+        if not isinstance(scenario, dict):
+            raise SystemExit("scenario must be a JSON object")
+    out = args.out if args.out.is_absolute() else (ROOT / args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(build_world(track, scenario), encoding="utf-8")
+    suffix = f", scenario={args.scenario.name}" if args.scenario else ""
     print(
-        f"wrote {WORLD_PATH} ({WORLD_PATH.stat().st_size} bytes, "
-        f"lap {track.length:.2f} m)"
+        f"wrote {out} ({out.stat().st_size} bytes, "
+        f"lap {track.length:.2f} m{suffix})"
     )
 
 

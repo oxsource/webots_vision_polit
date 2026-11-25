@@ -1,0 +1,18 @@
+{
+  "name": "e31_static",
+  "description": "E3.1 static obstacles: blue car blocks the right lane; orange cone is in the adjacent left lane as a distractor.",
+  "obstacles": [
+    {
+      "type": "car",
+      "s": 55.0,
+      "lane": 0,
+      "name": "e31_static_car"
+    },
+    {
+      "type": "cone",
+      "s": 55.0,
+      "lane": 1,
+      "name": "e31_static_cone"
+    }
+  ]
+}

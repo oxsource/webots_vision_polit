@@ -1,14 +1,15 @@
 # Webots 视觉自动驾驶 Demo
 
-基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）、**E1/E2**（Webots traffic 道路表面、路缘、交通标志与停车区）、**E3.0**（同向双车道 + 中心虚线 + 按车道评测）均已完成。
+基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）、**E1/E2**（Webots traffic 道路表面、路缘、交通标志与停车区）、**E3.0**（同向双车道 + 中心虚线 + 按车道评测）、**E3.1**（静态交通锥/车辆检测与跟停，AEB 纵向子集演示）均已完成。
 
 ## 快速验证（Makefile）
 
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 59 个单测
+make check        # py_compile + 71 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
+make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
 make regression   # 连续采集 400 帧并做回放黄金值对比
 make verify       # check + regression
 make demo         # 一条命令启动 server + Webots GUI（SPEED=5）
@@ -22,6 +23,8 @@ make server SPEED=5
 make webots MODE=fast
 make fault FAULT=black FAULT_AFTER=5 FAULT_DURATION=4
 make replay RUN=server/artifacts/run_20261124-174205
+make gen-obstacle       # 生成带静态障碍物的场景世界
+make demo-obstacle      # 带静态障碍物的 Webots GUI demo
 make clean-artifacts    # 删除 server/artifacts（会删掉运行证据）
 ```
 
@@ -32,22 +35,25 @@ make clean-artifacts    # 删除 server/artifacts（会删掉运行证据）
 ```text
 client/
   webots.yaml                     # Webots R2025a 项目标记
-  worlds/track.wbt                # 封闭环道（由 tools/gen_track.py 生成）
+  worlds/track.wbt                # 无障碍环道（由 tools/gen_track.py 生成）
+  worlds/track_obstacle*.wbt      # E3.1 静态障碍物场景
   protos/                         # 本地化 Car + 道路/交通标志资源
   protos/road/                    # Road/StraightRoadSegment/CurvedRoadSegment + 纹理
-  protos/traffic/                 # Stop/SpeedLimit/Caution/Yield/ParkingLines
+  protos/traffic/                 # Stop/SpeedLimit/Caution/Yield/ParkingLines/TrafficCone
   protos/appearances/             # Asphalt/Pavement + 纹理
   protos/VisionCar.proto          # 继承 Car，挂相机/GPS/IMU/Gyro
   controllers/autopilot/          # 20 Hz 取图 + TCP + Driver 执行 + 断连降级
   config/client.json
 track/track.json                  # 赛道参数唯一来源（世界与评测共用）
-tools/gen_track.py                # 从 track.json 生成 track.wbt
+track/scenarios/                  # E3.1 静态障碍物场景（不进控制真值）
+tools/gen_track.py                # 从 track.json + 可选 scenario 生成世界
 server/
   config.json                     # 相机/车道/策略/安全/故障参数
   src/main.py                     # TCP 服务、握手、日志、故障注入、可选预览
   src/protocol.py                 # 长度前缀协议（与 client 侧保持同步）
   src/pipeline.py                 # auto/manual + 感知/策略 + 安全门控
   src/perception/lanes.py         # 地面 BEV、车道拟合、冷启动 bootstrap
+  src/perception/obstacles.py     # 图像颜色检测 + 地面反投影 + 跟停观测
   src/policy/pure_pursuit.py      # Pure Pursuit + 曲率限速
   src/faults.py                   # blur/noise/darken/occlude/black/missing/freeze
   src/track.py                    # 环道几何 + GPS 真值投影（仅评测）
@@ -55,7 +61,7 @@ server/
   src/teleop.py
   src/logger.py
   tools/replay.py                 # 回放回归
-  tests/                          # 59 个单测
+  tests/                          # 71 个单测
 Makefile                          # check/smoke/regression/demo
 docs/
   design.md                       # 方案设计与落地记录
@@ -234,7 +240,45 @@ E3.0 在 E1/E2 场景上把单车道升级为**同向双车道**，暂不加入�
 | 400 帧回放回归（5 m/s） | `steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000 |
 | 单测 | 59 个通过 |
 
-双车道仍采用“右车道起步、默认不变道”的基线；相邻车道检测、静态/动态障碍物、绕行和行人留到 E3.1 之后。
+双车道仍采用“右车道起步、默认不变道”的基线；静态障碍物已由 E3.1 加入，绕行和动态障碍物留到 E3.2+。
+
+## E3.1 静态障碍物跟停（2026-11-25）
+
+E3.1 在双车道基线上加入静态交通锥/车辆检测，**只做跟停，不做绕行**。定位是 **AEB 的静态障碍物纵向跟停子集/演示，不是完整 AEB**：当前场景（平坦封闭、白天、静态目标、已知颜色、8 m/s、8 m 停车）用单目足够，暂不需要雷达或双目；动态切入/前车变速/TTC 优先加毫米波雷达 + 相机，夜间/低纹理/未知障碍再评估双目/深度/激光。完整 AEB 还需要独立制动、冗余和失效运行。
+
+- `track/scenarios/e31_static.json`：蓝色静态车挡住右车道，橙色交通锥在左车道作为干扰；`e31_cone.json` 反过来让交通锥挡道。
+- [server/src/perception/obstacles.py](server/src/perception/obstacles.py)：在图像空间做颜色/尺寸检测，取检测框底部中心反投影到地面，输出 `kind/forward/lateral/width/confidence`。不使用 Webots `Camera.recognition`。
+- `Pipeline` 增加障碍物路径门控：只有落在 ego lane 走廊内的最近障碍物会限速；距离 ≤ 8 m 时制动并**锁存 stop**，直到 server 重启或人工 `stop`/重新起步，避免检测闪烁导致再次起步。
+- 障碍物真值只用于生成场景，server 控制链路只读相机；`control.jsonl` 记录检测列表、`obstacle_stop` 和 `obstacles` 指标。
+- 场景世界通过 `tools/gen_track.py --scenario ... --out ...` 生成，基础 `track.wbt` 仍保持无障碍。
+
+运行方式：
+
+```bash
+make gen-obstacle      # 生成 client/worlds/track_obstacle.wbt（车辆挡道场景）
+make demo-obstacle     # Webots GUI + server
+make smoke-obstacle    # 无界面检查检测、跟停、0 越界
+```
+
+换交通锥挡道场景：
+
+```bash
+make gen-obstacle OBSTACLE_SCENARIO=track/scenarios/e31_cone.json \
+  OBSTACLE_WORLD=client/worlds/track_obstacle_cone.wbt
+make smoke-obstacle OBSTACLE_WORLD=client/worlds/track_obstacle_cone.wbt
+```
+
+实测：
+
+| 场景 | 结果 |
+| --- | --- |
+| 基础无障碍 8 m/s smoke | 1.599 圈 / 374.68 m，0 越界；无 false obstacle |
+| 车辆挡道 8 m/s smoke | 15 s 内进入 `follow` 后 `stop` 锁存；car 检测 54 帧、cone 39 帧；0 越界 |
+| 交通锥挡道 8 m/s smoke | 15 s 内 `follow` 后 `stop` 锁存；cone 检测 56 帧、car 55 帧；0 越界 |
+| 400 帧 E3.0 回放 | 开关障碍物检测后仍为 0 偏差 |
+| 0.6 s server SIGSTOP（8 m/s） | 恢复后 1.839 圈 / 430.89 m，0 越界；客户端保持最后转向、未触发重连 |
+
+限制：颜色检测依赖场景约定（橙色锥桶、蓝色车身），不是通用车辆检测；未做绕行、动态障碍物和后方变道盲区；也未引入雷达/双目，触发条件见 [E3 设计](docs/e3_obstacle_avoidance.md) 第 5.3 节。
 
 ## 测试
 
@@ -242,7 +286,7 @@ E3.0 在 E1/E2 场景上把单车道升级为**同向双车道**，暂不加入�
 python3 -m unittest discover -s server/tests -v
 ```
 
-59 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、Pure Pursuit 符号/限速、auto/manual 管线、安全门控、故障注入和回放对比。
+71 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停、Pure Pursuit 符号/限速、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
 
 ## 已知事项
 
@@ -251,7 +295,8 @@ python3 -m unittest discover -s server/tests -v
 - 弯道内侧边线可能移出相机视野，单边推断使用 `line_bias=0.17 m` 标定；后轴偏移只用于诊断，不用于在线门控（短弧曲率噪声大）。
 - M2 单车道 8 m/s 下 p95 横向误差 0.41 m；E3.0 双车道 p95 0.444 m、最大 0.528 m，仍低于 0.8 m 的 3.5 m 车道越界阈值。原定 0.3 m 目标尚未达到；提高转向增益到 1.08 会失稳，不建议直接调高。
 - `freeze` 依赖图像 hash 检测；图像持续不变 0.5 s 会锁存停车，直到画面恢复变化。
+- 链路抖动/录制阻塞：server 的 trace、帧、overlay、preview 写入已放到后台线程；client 一次超时不再立刻断开，而是保持上一转向、降速，累计 1 s 才重连。这样短暂 I/O 卡顿不会把方向盘突然回正导致出轨。
 - `track.wbt` 是生成文件，请不要手改；修改 `track/track.json` 的几何或 `scenery` 后重新运行 `tools/gen_track.py`。
 - `client/protos/road|traffic|appearances|geometries|street_furniture` 是本地化的 Webots traffic 资源，保留 Cyberbotics license 头；不要依赖 `webots://projects/...`，当前本机安装没有这些 PROTO 源文件。
-- 当前标志和静态车辆只做场景，不参与感知/控制；标志识别、动态交通和交通规则是后续工作。
+- 标志和 E1/E2 停车区车辆仍只做场景；E3.1 的 `track_obstacle*.wbt` 静态车/交通锥才参与检测和跟停。标志识别、动态交通和交通规则是后续工作。
 - Webots 初始 `Viewpoint` 已修正为俯瞰整条赛道；如果 3D 窗口只看到车载相机画面，关闭 `Overlays` → `Camera Overlays` 或点相机图标；如果显示 `No Rendering`，按 `Cmd+4`（Windows/Linux `Ctrl+4`）恢复渲染。

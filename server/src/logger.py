@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
 import time
 from pathlib import Path
 
@@ -23,6 +25,10 @@ class RunLogger:
         self._confidences: list[float] = []
         self._modes: dict[str, int] = {}
         self._faults: dict[str, int] = {}
+        self._obstacle_counts: dict[str, int] = {}
+        self._obstacle_frames = 0
+        self._obstacle_stop_frames = 0
+        self._obstacle_min_forward: float | None = None
         self._overlay_dir: Path | None = None
         self._frame_dir: Path | None = None
         self._saved_frames = 0
@@ -31,6 +37,15 @@ class RunLogger:
         self._first_frame_ts: float | None = None
         self._last_frame_ts: float | None = None
         self._preview_warned = False
+        self._trace_queue: queue.Queue = queue.Queue()
+        self._media_queue: queue.Queue = queue.Queue(maxsize=32)
+        self._dropped_media = 0
+        self._trace_worker = threading.Thread(
+            target=self._write_trace_worker, name="run-trace-writer", daemon=True)
+        self._media_worker = threading.Thread(
+            target=self._write_media_worker, name="run-media-writer", daemon=True)
+        self._trace_worker.start()
+        self._media_worker.start()
         print(f"[logger] run directory: {self.run_dir}", flush=True)
 
     def log(self, seq: int, header: dict, control: Control, latency_ms: float,
@@ -45,6 +60,19 @@ class RunLogger:
         self._modes[control.mode] = self._modes.get(control.mode, 0) + 1
         if fault:
             self._faults[fault] = self._faults.get(fault, 0) + 1
+        obstacles = control.debug.get("obstacles") or []
+        if obstacles:
+            self._obstacle_frames += 1
+            for obstacle in obstacles:
+                kind = str(obstacle.get("kind", "unknown"))
+                self._obstacle_counts[kind] = self._obstacle_counts.get(kind, 0) + 1
+                forward = obstacle.get("forward")
+                if forward is not None:
+                    value = float(forward)
+                    if self._obstacle_min_forward is None or value < self._obstacle_min_forward:
+                        self._obstacle_min_forward = value
+        if control.debug.get("reason") == "obstacle_stop":
+            self._obstacle_stop_frames += 1
         self._frames += 1
         record = {
             "seq": seq,
@@ -61,17 +89,12 @@ class RunLogger:
             "fault": fault,
             "control": control.to_header(),
         }
-        self._trace.write(json.dumps(record, ensure_ascii=False) + "\n")
-        self._trace.flush()
+        self._trace_queue.put(json.dumps(record, ensure_ascii=False) + "\n")
 
     def save_preview(self, frame: np.ndarray | None, seq: int, every: int = 5) -> None:
         if frame is None or every <= 0 or seq % every != 0:
             return
-        path = self.run_dir / "latest.jpg"
-        ok = cv2.imwrite(str(path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-        if not ok and not self._preview_warned:
-            print(f"[logger] failed to write preview to {path}", flush=True)
-            self._preview_warned = True
+        self._enqueue_media(("preview", frame.copy()))
 
     def save_frame_jpeg(self, payload: bytes, seq: int, every: int = 20,
                         max_frames: int = 0) -> None:
@@ -82,7 +105,7 @@ class RunLogger:
         if self._frame_dir is None:
             self._frame_dir = self.run_dir / "frames"
             self._frame_dir.mkdir(exist_ok=True)
-        (self._frame_dir / f"{seq:06d}.jpg").write_bytes(payload)
+        self._enqueue_media(("frame", self._frame_dir / f"{seq:06d}.jpg", payload))
         self._saved_frames += 1
 
     def save_overlay(self, vis: np.ndarray | None, seq: int, every: int = 10) -> None:
@@ -91,10 +114,59 @@ class RunLogger:
         if self._overlay_dir is None:
             self._overlay_dir = self.run_dir / "overlays"
             self._overlay_dir.mkdir(exist_ok=True)
-        cv2.imwrite(str(self._overlay_dir / f"{seq:06d}.jpg"), vis,
-                    [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        self._enqueue_media(("overlay", self._overlay_dir / f"{seq:06d}.jpg", vis.copy()))
+
+    def _enqueue_media(self, item: tuple) -> None:
+        try:
+            self._media_queue.put_nowait(item)
+        except queue.Full:
+            self._dropped_media += 1
+
+    def _write_trace_worker(self) -> None:
+        pending = 0
+        while True:
+            line = self._trace_queue.get()
+            if line is None:
+                self._trace.flush()
+                self._trace_queue.task_done()
+                return
+            self._trace.write(line)
+            pending += 1
+            if pending >= 20:
+                self._trace.flush()
+                pending = 0
+            self._trace_queue.task_done()
+
+    def _write_media_worker(self) -> None:
+        while True:
+            item = self._media_queue.get()
+            if item is None:
+                self._media_queue.task_done()
+                return
+            kind = item[0]
+            try:
+                if kind == "preview":
+                    path = self.run_dir / "latest.jpg"
+                    ok = cv2.imwrite(str(path), item[1],
+                                     [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                    if not ok and not self._preview_warned:
+                        print(f"[logger] failed to write preview to {path}", flush=True)
+                        self._preview_warned = True
+                elif kind == "frame":
+                    item[1].write_bytes(item[2])
+                elif kind == "overlay":
+                    cv2.imwrite(str(item[1]), item[2],
+                                [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            except Exception as exc:
+                print(f"[logger] media write failed ({kind}): {exc}", flush=True)
+            finally:
+                self._media_queue.task_done()
 
     def close(self) -> None:
+        self._trace_queue.put(None)
+        self._media_queue.put(None)
+        self._trace_worker.join()
+        self._media_worker.join()
         duration = max(time.monotonic() - self._start, 1e-9)
         if self._first_frame_ts is not None and self._last_frame_ts is not None:
             active = max(self._last_frame_ts - self._first_frame_ts, 1e-9)
@@ -111,6 +183,14 @@ class RunLogger:
             "fps_active": round(active_fps, 3),
             "modes": self._modes,
             "faults": self._faults,
+            "media_dropped": self._dropped_media,
+            "obstacles": {
+                "frames": self._obstacle_frames,
+                "stop_frames": self._obstacle_stop_frames,
+                "counts": self._obstacle_counts,
+                "min_forward_m": round(self._obstacle_min_forward, 3)
+                if self._obstacle_min_forward is not None else None,
+            },
             "confidence_mean": round(float(confidences.mean()), 4) if confidences.size else None,
             "confidence_p05": round(float(np.percentile(confidences, 5)), 4)
             if confidences.size else None,

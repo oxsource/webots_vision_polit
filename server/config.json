@@ -67,5 +67,53 @@
     "side": "right",
     "period": 30,
     "seed": 7
+  },
+  "obstacle": {
+    "enabled": true,
+    "min_forward_m": 6.0,
+    "max_forward_m": 22.0,
+    "path_margin_m": 0.25,
+    "stop_distance_m": 8.0,
+    "slow_distance_m": 20.0,
+    "decel_mps2": 3.0,
+    "memory_s": 0.25,
+    "draw_debug": true,
+    "classes": {
+      "cone": {
+        "hsv_low": [
+          5,
+          60,
+          60
+        ],
+        "hsv_high": [
+          30,
+          255,
+          255
+        ],
+        "min_area_px": 4,
+        "min_width_m": 0.1,
+        "max_width_m": 1.2,
+        "expected_width_m": 0.45,
+        "width_tol_m": 0.35
+      },
+      "car": {
+        "hsv_low": [
+          90,
+          150,
+          40
+        ],
+        "hsv_high": [
+          130,
+          255,
+          255
+        ],
+        "min_area_px": 30,
+        "min_width_m": 0.7,
+        "max_width_m": 5.5,
+        "expected_width_m": 1.8,
+        "width_tol_m": 0.8
+      }
+    },
+    "max_abs_lateral_m": 4.2
   }
 }
