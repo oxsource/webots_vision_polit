@@ -24,7 +24,7 @@
     "mount_z": 1.30
   },
   "lane": {
-    "width": 4.0,
+    "width": 3.5,
     "s_min": 6.8,
     "s_max": 9.5,
     "reference_x": 7.0,

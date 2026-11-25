@@ -1,8 +1,10 @@
 {
-  "name": "stadium_v1",
-  "description": "Flat stadium loop: two 70 m straights joined by 15 m radius semicircles, single 4 m lane.",
-  "lane_width": 4.0,
+  "name": "stadium_v2",
+  "description": "Flat stadium loop: two 70 m straights joined by 15 m radius semicircles, two same-direction 3.5 m lanes.",
+  "lane_count": 2,
+  "lane_width": 3.5,
   "line_width": 0.18,
+  "start_lane": 0,
   "straight_length": 70.0,
   "radius": 15.0,
   "start": {
@@ -19,7 +21,13 @@
       "shoulder_width": 0.2,
       "sidewalk_width": 0.8,
       "sidewalk_height": 0.15,
-      "number_of_lanes": 1
+      "number_of_lanes": 2,
+      "number_of_forward_lanes": 2,
+      "center_line": {
+        "type": "dashed",
+        "dash": 3.0,
+        "gap": 6.0
+      }
     },
     "signs": [
       {"type": "stop", "s": 24.0, "side": "right", "offset": 4.0},

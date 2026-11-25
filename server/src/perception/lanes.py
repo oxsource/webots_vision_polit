@@ -1,7 +1,9 @@
-"""Classical lane detection on the flat M1 stadium track.
+"""Classical ego-lane detection on the flat stadium track.
 
 Pipeline: camera model -> bird's-eye warp of the ground plane -> white mask ->
-row-by-row tracking of both lane boundaries -> robust quadratic fit.
+row-by-row tracking of the ego lane boundaries -> robust quadratic fit.
+In the E3.0 dual-lane scene the adjacent lane's outer line is deliberately
+outside the tracking windows; only the ego lane boundaries are fitted.
 
 The output is a local lane model expressed in the vehicle frame at
 ``reference_x`` metres ahead of the rear axle:
@@ -188,7 +190,7 @@ class LaneDetector:
     def __init__(
         self,
         camera: CameraModel,
-        lane_width: float = 4.0,
+        lane_width: float = 3.5,
         s_min: float = 6.8,
         s_max: float = 9.5,
         reference_x: float = 7.0,
@@ -200,6 +202,7 @@ class LaneDetector:
         line_bias: float = 0.0,
         bootstrap_curvature: float = 1.0 / 15.0,
         bootstrap_cooldown_s: float = 0.5,
+        start_centered: bool = True,
         draw_debug: bool = True,
     ) -> None:
         self.camera = camera
@@ -216,9 +219,16 @@ class LaneDetector:
         self.line_bias = line_bias
         self.bootstrap_curvature = bootstrap_curvature
         self.bootstrap_cooldown_s = bootstrap_cooldown_s
+        self.start_centered = start_centered
         self.draw_debug = draw_debug
 
         self._center: np.ndarray | None = None
+        # E3.0 starts the car in a lane centre. Using that as the first-frame
+        # prior avoids a single dashed/solid line being mistaken for the
+        # opposite boundary before the tracker has any history.
+        self._initial_prior = (
+            np.zeros(3, dtype=np.float64) if start_centered else None
+        )
         self._last_conf = 0.0
         self._last_valid_t: float | None = None
         self._last_bootstrap_t = -1e9
@@ -246,7 +256,10 @@ class LaneDetector:
         self._expire_memory(now)
         prior = self._center
         bootstrapped = False
-        if prior is None:
+        if prior is None and self._initial_prior is not None:
+            prior = self._initial_prior
+            self._initial_prior = None
+        elif prior is None:
             prior = self._bootstrap(mask, self.bev.valid_mask(), now)
             bootstrapped = prior is not None
         left_pts, right_pts, stats = self._track(mask, prior)

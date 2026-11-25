@@ -1,8 +1,8 @@
-"""Track geometry and ground-truth projection for the M1 stadium loop.
+"""Track geometry and lane-aware ground-truth projection for the stadium loop.
 
-The parametric centreline and the Webots world are generated from the same
-``track/track.json``; this module is the single code source of the geometry
-(``tools/gen_track.py`` imports it).
+The parametric centreline, lane offsets and the Webots world are generated
+from the same ``track/track.json``; this module is the single code source of
+the geometry (``tools/gen_track.py`` imports it).
 
 The projector is for evaluation only. Its output must never feed perception,
 planning or control; the server's driving path only uses the camera.
@@ -29,9 +29,15 @@ class Track:
     start_x: float
     start_y: float
     start_yaw: float
+    lane_count: int = 1
+    start_lane: int = 0
     ground_x: float = 120.0
     ground_y: float = 60.0
     scenery: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.lane_count = max(1, int(self.lane_count))
+        self.start_lane = min(self.lane_count - 1, max(0, int(self.start_lane)))
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> "Track":
@@ -39,6 +45,10 @@ class Track:
         start = data.get("start", {})
         ground = data.get("ground", {})
         scenery = data.get("scenery", {})
+        road = scenery.get("road", {}) if isinstance(scenery, dict) else {}
+        if not isinstance(road, dict):
+            road = {}
+        lane_count = int(data.get("lane_count", road.get("number_of_lanes", 1)))
         return cls(
             name=data.get("name", "track"),
             lane_width=float(data.get("lane_width", 4.0)),
@@ -48,10 +58,37 @@ class Track:
             start_x=float(start.get("x", 0.0)),
             start_y=float(start.get("y", 0.0)),
             start_yaw=float(start.get("yaw", 0.0)),
+            lane_count=lane_count,
+            start_lane=int(data.get("start_lane", 0)),
             ground_x=float(ground.get("size_x", 120.0)),
             ground_y=float(ground.get("size_y", 60.0)),
             scenery=scenery if isinstance(scenery, dict) else {},
         )
+
+    @property
+    def road_width(self) -> float:
+        return self.lane_width * self.lane_count
+
+    def lane_offset(self, lane_index: int | None = None) -> float:
+        """Lateral offset of a lane centre (+Y left, lane 0 = rightmost)."""
+        lane = self.start_lane if lane_index is None else int(lane_index)
+        lane = min(self.lane_count - 1, max(0, lane))
+        return self.lane_width * (lane - (self.lane_count - 1) / 2.0)
+
+    def lane_pose(self, s: float,
+                  lane_index: int | None = None) -> tuple[float, float, float, float]:
+        """Pose of a lane centre at centreline arc length ``s``."""
+        x, y, yaw, kappa = self.pose(s)
+        offset = self.lane_offset(lane_index)
+        return (x - offset * math.sin(yaw),
+                y + offset * math.cos(yaw), yaw, kappa)
+
+    def start_pose(self, lane_index: int | None = None) -> tuple[float, float, float]:
+        """Actual vehicle start pose, offset into ``start_lane``."""
+        offset = self.lane_offset(lane_index)
+        return (self.start_x - offset * math.sin(self.start_yaw),
+                self.start_y + offset * math.cos(self.start_yaw),
+                self.start_yaw)
 
     @property
     def length(self) -> float:
@@ -84,19 +121,27 @@ class Track:
         yaw = math.atan2(-math.cos(angle), math.sin(angle))
         return x, y, yaw, -1.0 / radius
 
-    def sample(self, spacing: float = 0.25) -> "TrackSamples":
+    def sample(self, spacing: float = 0.25,
+               lane_index: int | None = None) -> "TrackSamples":
         count = max(8, int(round(self.length / spacing)))
         ds = self.length / count
         s = [i * ds for i in range(count)]
         xs, ys, yaws = [], [], []
         for si in s:
-            x, y, yaw, _ = self.pose(si)
+            if lane_index is None:
+                x, y, yaw, _ = self.pose(si)
+            else:
+                x, y, yaw, _ = self.lane_pose(si, lane_index)
             xs.append(x)
             ys.append(y)
             yaws.append(yaw)
+        if lane_index is None:
+            start = (self.start_x, self.start_y)
+        else:
+            start = self.start_pose(lane_index)[:2]
         return TrackSamples(
             s=s, x=xs, y=ys, yaw=yaws, ds=ds,
-            closed=True, start=(self.start_x, self.start_y),
+            closed=True, start=start,
         )
 
 
@@ -137,13 +182,23 @@ class TrackSamples:
 
 
 class TrackEvaluator:
-    """Unwrap progress and count laps from ground-truth positions."""
+    """Unwrap progress and count laps from ground-truth positions.
+
+    Progress/lap distance uses the road centreline, while the cross-track
+    error is measured from the selected lane centre. This keeps laps
+    comparable between the inner and outer lanes of a two-lane track.
+    """
 
     def __init__(self, track: Track, spacing: float = 0.25,
-                 off_lane_threshold: float | None = None) -> None:
+                 off_lane_threshold: float | None = None,
+                 lane_index: int | None = None) -> None:
         self.track = track
+        self.lane_index = track.start_lane if lane_index is None else int(lane_index)
+        self.lane_index = min(track.lane_count - 1, max(0, self.lane_index))
         self.samples = track.sample(spacing)
-        start = self.samples.locate(track.start_x, track.start_y)
+        self.lane_samples = track.sample(spacing, lane_index=self.lane_index)
+        start_x, start_y, _ = track.start_pose(self.lane_index)
+        start = self.samples.locate(start_x, start_y)
         self.start_s = start["s"]
         self.off_lane_threshold = (
             track.lane_width / 2.0 - 0.95
@@ -157,16 +212,17 @@ class TrackEvaluator:
         self._off_lane = 0
 
     def update(self, x: float, y: float) -> dict:
-        fix = self.samples.locate(x, y)
-        delta = fix["s"] - self._last_s
+        progress = self.samples.locate(x, y)
+        delta = progress["s"] - self._last_s
         half = self.track.length / 2.0
         while delta > half:
             delta -= self.track.length
         while delta < -half:
             delta += self.track.length
-        self._last_s = fix["s"]
+        self._last_s = progress["s"]
         self._distance += delta
 
+        fix = self.lane_samples.locate(x, y)
         e = fix["e"]
         abs_e = abs(e)
         self._max_abs_e = max(self._max_abs_e, abs_e)
@@ -177,7 +233,8 @@ class TrackEvaluator:
         laps = max(0.0, self._distance) / self.track.length
         return {
             "e": e,
-            "s": fix["s"],
+            "e_road": progress["e"],
+            "s": progress["s"],
             "distance": self._distance,
             "laps": laps,
             "off_lane": abs_e > self.off_lane_threshold,
@@ -187,6 +244,9 @@ class TrackEvaluator:
         mean = self._sum_abs_e / self._count if self._count else None
         return {
             "track": self.track.name,
+            "lane_index": self.lane_index,
+            "lane_offset_m": round(self.track.lane_offset(self.lane_index), 3),
+            "lane_width_m": round(self.track.lane_width, 2),
             "lap_length_m": round(self.track.length, 2),
             "laps": round(max(0.0, self._distance) / self.track.length, 3),
             "distance_m": round(self._distance, 2),

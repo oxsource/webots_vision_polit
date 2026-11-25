@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M2 server: camera -> lane detection -> Pure Pursuit -> TCP control.
+"""E3.0 server: camera -> lane detection -> Pure Pursuit -> TCP control.
 
 Run from anywhere:
     python3 server/src/main.py --speed 0
@@ -58,7 +58,7 @@ def load_config() -> dict:
             "pitch": 0.20, "mount_x": 3.2, "mount_z": 1.30,
         },
         "lane": {
-            "width": 4.0, "s_min": 6.8, "s_max": 9.5, "reference_x": 7.0,
+            "width": 3.5, "s_min": 6.8, "s_max": 9.5, "reference_x": 7.0,
             "search_half_width": 0.75, "value_min": 140, "saturation_max": 85,
             "smoothing": 0.55, "memory_s": 0.5,
             "line_bias": 0.17, "bootstrap_curvature": 0.0667,
@@ -93,7 +93,7 @@ def load_config() -> dict:
 
 
 def parse_args(config: dict) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Webots vision autopilot M2 server")
+    parser = argparse.ArgumentParser(description="Webots vision autopilot E3.0 server")
     parser.add_argument("--host", default=config["host"])
     parser.add_argument("--port", type=int, default=config["port"])
     parser.add_argument("--speed", type=float, default=config["start_speed"],

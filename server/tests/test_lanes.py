@@ -50,7 +50,7 @@ class BEVTests(unittest.TestCase):
 
 class LaneFitTests(unittest.TestCase):
     def make_detector(self):
-        return LaneDetector(CameraModel(), draw_debug=False)
+        return LaneDetector(CameraModel(), lane_width=4.0, draw_debug=False)
 
     def stats(self, count):
         return {"rows": 90, "both": count, "left": count, "right": count}
@@ -99,7 +99,7 @@ class LaneFitTests(unittest.TestCase):
         self.assertLess(obs.confidence, 0.8)
 
     def test_single_line_calibration_bias(self):
-        detector = LaneDetector(CameraModel(), draw_debug=False, line_bias=0.2)
+        detector = LaneDetector(CameraModel(), lane_width=4.0, draw_debug=False, line_bias=0.2)
         s = np.linspace(6.8, 9.5, 40)
         line = np.column_stack([s, np.full_like(s, 2.0)])
         obs = detector._fit([], line.tolist(),
@@ -115,9 +115,43 @@ class LaneFitTests(unittest.TestCase):
         self.assertEqual(obs.confidence, 0.0)
 
 
+class DualLaneTests(unittest.TestCase):
+    def make_detector(self):
+        return LaneDetector(CameraModel(), lane_width=3.5, draw_debug=False)
+
+    def test_start_centered_with_only_right_edge(self):
+        detector = self.make_detector()
+        s = np.linspace(6.8, 9.5, 40)
+        right = np.column_stack([s, np.full_like(s, -1.75)])
+        obs = detector._fit(
+            [], right.tolist(),
+            {"rows": 34, "both": 0, "left": 0, "right": len(right)},
+            0.0, prior=np.zeros(3),
+        )
+        self.assertTrue(obs.valid)
+        self.assertAlmostEqual(obs.e, 0.0, delta=0.05)
+
+    def test_dual_lane_ignores_adjacent_outer_line(self):
+        detector = self.make_detector()
+        bev = detector.bev
+        mask = np.zeros((bev.rows, bev.cols), np.uint8)
+        r_near = int(round(bev.row_of(6.8)))
+        r_far = int(round(bev.row_of(9.5)))
+        for row in range(r_far, r_near):
+            # Ego-lane boundaries at +/-1.75 m, plus the left lane's outer
+            # line at +3.5 m. The row tracker must stay on the ego lane.
+            for y in (1.75, -1.75, 3.5):
+                mask[row, int(round(bev.col_of(y)))] = 255
+        left, right, stats = detector._track(mask, np.zeros(3))
+        obs = detector._fit(left, right, stats, 0.0, np.zeros(3))
+        self.assertTrue(obs.valid)
+        self.assertAlmostEqual(obs.e, 0.0, delta=0.08)
+        self.assertAlmostEqual(obs.debug["width"], 3.5, delta=0.15)
+
+
 class LaneTrackTests(unittest.TestCase):
     def test_row_tracking_on_synthetic_mask(self):
-        detector = LaneDetector(CameraModel(), draw_debug=False)
+        detector = LaneDetector(CameraModel(), lane_width=4.0, draw_debug=False)
         bev = detector.bev
         mask = np.zeros((bev.rows, bev.cols), np.uint8)
         r_near = int(round(bev.row_of(6.8)))
@@ -140,7 +174,7 @@ if __name__ == "__main__":
 
 class BootstrapTests(unittest.TestCase):
     def setUp(self):
-        self.detector = LaneDetector(CameraModel(), draw_debug=False)
+        self.detector = LaneDetector(CameraModel(), lane_width=4.0, draw_debug=False)
         self.bev = self.detector.bev
         self.valid = self.bev.valid_mask()
 
