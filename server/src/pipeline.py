@@ -23,6 +23,7 @@ from control.pure_pursuit import PolicyConfig, PurePursuitPolicy, VehicleState
 from control.types import Control, TeleopCommand
 from decision.avoidance import AvoidancePlanner
 from decision.following import LeadFollower
+from decision.safety_gate import SafetyGate
 from perception.lanes import CameraModel, LaneDetector, LaneObservation
 from perception.obstacles import (ObstacleDetector, ObstacleObservation,
                                   nearest_in_path, obstacle_speed_limit)
@@ -65,12 +66,9 @@ class Pipeline:
                     obstacle_cfg.get("max_abs_lateral_m", 4.2)))
         self.low_confidence_speed = float(safety_cfg.get("low_confidence_speed", 2.0))
         self.stop_confidence = float(safety_cfg.get("stop_confidence", 0.12))
-        self.stop_hold_s = float(safety_cfg.get("stop_hold_s", 0.6))
-        self.max_heading = float(safety_cfg.get("max_heading_rad", 0.9))
-        self.drift_hold_s = float(safety_cfg.get("drift_hold_s", 0.5))
-        self.overspeed_margin = float(safety_cfg.get("overspeed_margin_mps", 2.0))
-        self.overspeed_hold_s = float(safety_cfg.get("overspeed_hold_s", 1.0))
-        self.stale_frame_s = float(safety_cfg.get("stale_frame_s", 0.5))
+        # Timer-based safety gates (stale frame / overspeed / drift / low conf)
+        # live in decision/safety_gate.py; the pipeline keeps building Control.
+        self.gate = SafetyGate(safety_cfg)
         self.obstacle_enabled = bool(
             obstacle_cfg.get("enabled", obstacle_detector is not None))
         self.stop_distance = float(obstacle_cfg.get("stop_distance_m", 6.0))
@@ -137,11 +135,6 @@ class Pipeline:
 
         self._last_sim_time: float | None = None
         self._clock = 0.0
-        self._low_conf_since: float | None = None
-        self._drift_since: float | None = None
-        self._overspeed_since: float | None = None
-        self._last_frame_sig: int | None = None
-        self._stale_since: float | None = None
         self._obstacle_stop_latched = False
         self._avoid_was_active = False
         self._lane_handover = False
@@ -163,10 +156,7 @@ class Pipeline:
         return self._clock, dt
 
     def reset(self) -> None:
-        self._low_conf_since = None
-        self._drift_since = None
-        self._overspeed_since = None
-        self._stale_since = None
+        self.gate.reset()
         self._obstacle_stop_latched = False
         self._avoid_was_active = False
         self._lane_handover = False
@@ -322,17 +312,12 @@ class Pipeline:
         if obstacles:
             debug["obstacles"] = [item.to_dict() for item in obstacles]
 
-        signature = hash(frame[::16, ::16].tobytes())
-        if signature == self._last_frame_sig:
-            if self._stale_since is None:
-                self._stale_since = now
-            if now - self._stale_since >= self.stale_frame_s:
-                return self._stop({**debug, "reason": "stale_frame"},
-                                  obs.confidence)
+        sig = self.gate.frame_signature(frame)
+        stale = self.gate.check_stale(sig, now)
+        if stale.stop:
+            return self._stop({**debug, "reason": stale.reason}, obs.confidence)
+        if stale.stale:
             debug["stale"] = True
-        else:
-            self._stale_since = None
-        self._last_frame_sig = signature
 
         if obstacle_error is not None:
             return self._stop(
@@ -346,15 +331,11 @@ class Pipeline:
             control.vis = obs.vis
             return control
 
-        if state.v > self.max_speed + self.overspeed_margin:
-            if self._overspeed_since is None:
-                self._overspeed_since = now
-            if now - self._overspeed_since >= self.overspeed_hold_s:
-                return self._stop({**debug, "reason": "overspeed"},
-                                  obs.confidence)
+        over = self.gate.check_overspeed(state.v, self.max_speed, now)
+        if over.stop:
+            return self._stop({**debug, "reason": over.reason}, obs.confidence)
+        if over.overspeed:
             debug["overspeed"] = True
-        else:
-            self._overspeed_since = None
 
         # The avoidance planner always works in the original (right) lane
         # frame. A second detector tracks the adjacent left lane, which keeps
@@ -446,29 +427,22 @@ class Pipeline:
 
         # rear_offset is logged for diagnosis, but short-arc curvature noise
         # makes it unsuitable as an online gate; heading is the stable signal.
-        drift = abs(control_lane.psi) > self.max_heading
+        drift_res = self.gate.check_drift(control_lane.psi, now)
+        if drift_res.stop:
+            return self._stop({**debug, "reason": drift_res.reason,
+                               "rear_offset": round(control_lane.rear_offset, 3)},
+                              control_lane.confidence)
+        drift = drift_res.drift
         if drift:
-            if self._drift_since is None:
-                self._drift_since = now
-            if now - self._drift_since >= self.drift_hold_s:
-                return self._stop({**debug, "reason": "lane_geometry",
-                                   "rear_offset": round(
-                                       control_lane.rear_offset, 3)},
-                                  control_lane.confidence)
             debug["drift"] = True
-        else:
-            self._drift_since = None
 
         mode = "auto"
-        if control_lane.confidence < self.stop_confidence:
-            if self._low_conf_since is None:
-                self._low_conf_since = now
-            if now - self._low_conf_since >= self.stop_hold_s:
-                return self._stop({**debug, "reason": "low_confidence"},
-                                  control_lane.confidence)
+        low = self.gate.check_low_confidence(control_lane.confidence, now)
+        if low.stop:
+            return self._stop({**debug, "reason": low.reason},
+                              control_lane.confidence)
+        if low.degraded:
             mode = "degraded"
-        else:
-            self._low_conf_since = None
         if drift:
             mode = "degraded"
             target = min(target, self.low_confidence_speed)

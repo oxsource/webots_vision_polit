@@ -75,6 +75,7 @@ server/
   src/decision/                   # 决策层
     avoidance.py                  # E3.2 空场景借道状态机
     following.py                  # E3.3.0 动态前车保距/停车/再起步
+    safety_gate.py                # 计时安全门控（冻结帧/超速/漂移/低置信）
   src/control/                    # 控制/输出层
     pure_pursuit.py               # Pure Pursuit + 曲率限速
     types.py                      # Control / TeleopCommand 输出类型
