@@ -1,3 +1,4 @@
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -12,6 +13,7 @@ from perception.obstacles import ObstacleObservation  # noqa: E402
 from pipeline import Pipeline, TeleopCommand  # noqa: E402
 from control.pure_pursuit import PolicyOutput  # noqa: E402
 from common.safety import clamp, rate_limit  # noqa: E402
+from decision.obstacle_gate import StaticObstacleGate  # noqa: E402
 
 
 class SafetyTests(unittest.TestCase):
@@ -24,6 +26,52 @@ class SafetyTests(unittest.TestCase):
         self.assertAlmostEqual(rate_limit(1.0, -1.0, 0.5), 0.5)
         with self.assertRaises(ValueError):
             rate_limit(0.0, 1.0, -1.0)
+
+
+class StaticObstacleGateTests(unittest.TestCase):
+    def gate(self):
+        return StaticObstacleGate({
+            "stop_distance_m": 8.0,
+            "slow_distance_m": 20.0,
+            "decel_mps2": 3.0,
+            "path_margin_m": 0.25,
+        })
+
+    def lane(self):
+        return LaneObservation(valid=True, e=0.0, psi=0.0, kappa=0.0,
+                               confidence=0.9, reference_x=7.0)
+
+    def obstacle(self, forward, lateral=0.0, kind="cone", width=0.45):
+        return ObstacleObservation(kind=kind, forward=forward,
+                                   lateral=lateral, width=width,
+                                   confidence=0.9)
+
+    def test_slow_zone_caps_speed(self):
+        out = self.gate().update(
+            [self.obstacle(12.0)], self.lane(), 3.5)
+        self.assertFalse(out.stop)
+        self.assertAlmostEqual(out.cap, math.sqrt(2.0 * 3.0 * 4.0))
+        self.assertEqual(out.obstacle.kind, "cone")
+
+    def test_stop_zone_latches_across_empty_frames(self):
+        gate = self.gate()
+        out = gate.update([self.obstacle(7.0, kind="car", width=1.8)],
+                          self.lane(), 3.5)
+        self.assertTrue(out.stop)
+        self.assertTrue(out.latched)
+        self.assertTrue(gate.latched)
+        empty = gate.update([], self.lane(), 3.5)
+        self.assertFalse(empty.stop)
+        self.assertTrue(gate.latched)
+        gate.reset()
+        self.assertFalse(gate.latched)
+
+    def test_adjacent_obstacle_is_ignored(self):
+        out = self.gate().update(
+            [self.obstacle(10.0, lateral=3.5)], self.lane(), 3.5)
+        self.assertIsNone(out.obstacle)
+        self.assertFalse(out.stop)
+        self.assertIsNone(out.cap)
 
 
 class StubDetector:

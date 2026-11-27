@@ -201,6 +201,8 @@ one/
 │   │   ├── decision/                 # 决策层
 │   │   │   ├── avoidance.py          # E3.2 空场景借道状态机
 │   │   │   ├── following.py          # E3.3.0 前车保距/停车/再起步
+│   │   │   ├── lanes.py              # 控制车道仲裁 + 借道后 handover + 车道丢失
+│   │   │   ├── obstacle_gate.py      # E3.1 静态障碍物跟停/减速 + stop 锁存
 │   │   │   └── safety_gate.py        # 计时安全门控（冻结帧/超速/漂移/低置信）
 │   │   ├── control/                  # 控制/输出层
 │   │   │   ├── pure_pursuit.py       # Pure Pursuit + 曲率限速
@@ -210,7 +212,7 @@ one/
 │   │       └── logger.py             # JSONL/预览/叠加图/指标
 │   ├── tools/replay.py               # 回放回归
 │   ├── tools/perception_audit.py     # 单目/雷达离线审计
-│   ├── tests/                        # 125 个单测
+│   ├── tests/                        # 136 个单测
 │   └── requirements.txt
 ├── docs/
 │   ├── design.md                     # 本文
@@ -555,7 +557,7 @@ while conn.open():
 
 ### 7.4 测试
 
-`server/tests` 共 125 个用例：
+`server/tests` 共 136 个用例：
 
 | 层级 | 内容 |
 | --- | --- |
@@ -567,9 +569,10 @@ while conn.open():
 | 故障 | 注入器（blur/noise/darken/occlude/black/missing/freeze）、调度、冻结帧、丢帧周期 |
 | 链路回退 | client 超时保持最后转向、降速、1 s 停车；不因单次晚回复重连 |
 | 安全门控 | 横向漂移、超速、冻结帧（stale）、低置信、车道丢失、障碍物跟停/锁存 |
+| 车道仲裁 | 车道选择与 path offset、借道后 handover 稳定帧回主检测器、目标车道丢失/无车道停车、handover 计数重置 |
 | 离线回放 | 头部重建、目标速度传播、字段对比与容差 |
 | 障碍物 | 图像颜色检测、底部中心反投影、车道走廊门控、减速曲线、stop 锁存、感知错误停车 |
-| 避障 | 相邻车道占用/过近不启动、offset 限速爬升、通过后回原车道、目标车道丢失停车、相邻车道物理间距门控 |
+| 避障 | 相邻车道占用/过近不启动、offset 限速爬升、通过后回原车道、目标车道丢失停车、借道后 handover、相邻车道物理间距门控 |
 | 动态跟车 | 目标关联/新目标、超时删除、滚动距离变化率、时距目标速度、停车/再起步滞回、近距离丢失停车、相邻目标忽略 |
 | 闭环 | 5 m/s 连续 3 圈不越界；断连 1 s 内停车；弯道 restart 后恢复；8 m/s 单车道连续 10.8 圈；E3.0 双车道 8 m/s 连续 11.4 圈；E3.1 静态障碍物跟停；E3.2 空场景借道；E3.3.0 动态前车跟停/再起步（Webots 实测，见第 10 节） |
 
@@ -642,7 +645,7 @@ E3.1 的第一版不追求通用目标检测，只做受控场景下的静态交
 1. **图像空间颜色/尺寸检测**：在原始 BGR 图上按橙色（锥桶）和蓝色（静态车）阈值生成掩码；去掉地平线以上的天空区域，做小核开闭运算，取连通域。颜色约定属于场景，不是通用视觉结论。
 2. **底部中心 → 地面**：取检测框底部中心像素，用相机模型 `unproject(u, v, z=0)` 与平路求交，得到车体坐标 `forward/lateral`；车辆宽度用 `width_px * forward / fx` 估计。不能把障碍物整体投到地面 BEV：车身高于地面，BEV warp 会把车体映射到错误距离/画面外。
 3. **路径门控**：`nearest_in_path` 用车道模型在该 `forward` 处取 ego lane 中心，只有障碍物横向范围与车道走廊重叠时才限速或停车；相邻车道的锥桶/车辆保留在日志中，但不会触发跟停。
-4. **跟停与锁存**：距离障碍物 ≤8 m 时输出 `stop` 并锁存，直到 server 重启或人工清障/重新起步；否则按 `sqrt(2·a·(forward-stop))` 生成目标速度上限。锁存是为了避免检测闪烁导致停车后再次起步。
+4. **跟停与锁存**：距离障碍物 ≤8 m 时输出 `stop` 并锁存，直到 server 重启或人工清障/重新起步；否则按 `sqrt(2·a·(forward-stop))` 生成目标速度上限。锁存是为了避免检测闪烁导致停车后再次起步。门控与锁存状态在 `server/src/decision/obstacle_gate.py`。
 5. **真值隔离**：场景位置只用于生成世界，server 只读取图像；障碍物检测列表、`obstacle_stop` 和 `obstacles` 统计写入 `control.jsonl`/`metrics.json`，不读取场景真值。
 
 **限制**：颜色和尺寸阈值依赖当前锥桶/蓝色车身和光照；没有类别泛化、动态跟踪或后方感知。E3.2 在其上增加受控借道，但仍只在空场景假设下工作。
@@ -946,7 +949,7 @@ M2 实测（本机，Webots R2025a）：
 
 实测（8 m/s、fast、15 s）：车辆挡道场景进入 `follow` 后 `stop` 锁存，car 检测 126 帧、cone 39 帧，0 越界；交通锥挡道场景同样 `follow`→`stop` 锁存，cone 71 帧、car 127 帧，0 越界。基础无障碍 8 m/s smoke 为 1.495 圈 / 350.29 m、0 越界、无 false obstacle；E3.0 400 帧回放在开启障碍物检测后仍为 0 偏差；82 个单测通过。另在 8 m/s 行驶中手动 SIGSTOP server 0.6 s：恢复后 1.839 圈 / 430.89 m、0 越界，client 保持最后转向且没有重连。当前检测依赖场景颜色约定，未做绕行、动态障碍物和后方变道盲区。
 
-**E3.2 空场景借道绕行（2026-11-25）**：新增 `server/src/decision/avoidance.py`、目标左车道检测器和 `track/scenarios/e32_static_avoid.json`。静态车挡右车道时，前视检测确认左车道 30 m 内空闲，`--avoid` 下执行 `cruise → shift → pass → return`，减速到 4 m/s、横向偏移 3.5 m、通过后回右车道；默认关闭 `--avoid`，E3.1 场景仍走跟停。目标车道检测器在每次借道开始时重置，避免长时间运行后漂移到主车道；借道完成后再等主车道模型稳定 5 帧才 handover 回主检测器。
+**E3.2 空场景借道绕行（2026-11-25）**：新增 `server/src/decision/avoidance.py`、目标左车道检测器和 `track/scenarios/e32_static_avoid.json`。静态车挡右车道时，前视检测确认左车道 30 m 内空闲，`--avoid` 下执行 `cruise → shift → pass → return`，减速到 4 m/s、横向偏移 3.5 m、通过后回右车道；默认关闭 `--avoid`，E3.1 场景仍走跟停。目标车道检测器在每次借道开始时重置，避免长时间运行后漂移到主车道；借道完成后再等主车道模型稳定 5 帧才 handover 回主检测器（车道仲裁与 handover 状态在 `server/src/decision/lanes.py`）。
 
 实测（8 m/s、fast、22 s）：2.049 圈 / 480.3 m，`starts=2 / passes=2 / completes=2 / aborts=0`，最大 offset 3.5 m，最近近距横向间距 2.482 m，`off_road=0`；server p95 8.25 ms；5 m/s 同样通过（1.349 圈 / 316.04 m，0 驶出道路）；`make regression-avoid` 400 帧回放所有对比字段偏差 0；82 个单测通过。限制仍是空场景假设和无后/侧感知，不能宣称真实交通下的安全变道。
 

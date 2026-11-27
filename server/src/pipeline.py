@@ -6,7 +6,9 @@ Two driving modes share the same frame/control protocol:
 
 E3.2 adds an opt-in, empty-scene lane-change avoidance layer. E3.3.0 adds an
 opt-in dynamic lead-follow layer driven by tracked monocular observations.
-The pipeline still owns the final follow/stop decisions and the safety gate.
+Decision state lives in ``decision/`` (lane arbitration, follow law, obstacle
+stop latch, timer safety gates); the pipeline orchestrates and builds
+``Control``.
 
 The pipeline is stateful on purpose: lane fits are smoothed across frames,
 steering/speed are rate limited, and sustained low confidence stops the car.
@@ -23,10 +25,11 @@ from control.pure_pursuit import PolicyConfig, PurePursuitPolicy, VehicleState
 from control.types import Control, TeleopCommand
 from decision.avoidance import AvoidancePlanner
 from decision.following import LeadFollower
+from decision.lanes import LaneManager
+from decision.obstacle_gate import StaticObstacleGate
 from decision.safety_gate import SafetyGate
 from perception.lanes import CameraModel, LaneDetector, LaneObservation
-from perception.obstacles import (ObstacleDetector, ObstacleObservation,
-                                  nearest_in_path, obstacle_speed_limit)
+from perception.obstacles import ObstacleDetector, ObstacleObservation
 from perception.radar import RadarFusion, parse_targets
 from perception.tracking import ObstacleTracker
 
@@ -71,11 +74,12 @@ class Pipeline:
         self.gate = SafetyGate(safety_cfg)
         self.obstacle_enabled = bool(
             obstacle_cfg.get("enabled", obstacle_detector is not None))
-        self.stop_distance = float(obstacle_cfg.get("stop_distance_m", 6.0))
-        self.slow_distance = float(obstacle_cfg.get("slow_distance_m", 20.0))
-        self.obstacle_decel = float(obstacle_cfg.get("decel_mps2", 3.0))
-        self.path_margin = float(obstacle_cfg.get("path_margin_m", 0.25))
+        self.obstacle_gate = StaticObstacleGate(obstacle_cfg)
         self.avoidance = AvoidancePlanner(avoidance or {})
+        # Lane arbitration (control lane + post-avoidance handover) reads the
+        # handover knobs from the avoidance block, since it only matters there.
+        self.lanes = LaneManager(
+            avoidance or {}, stop_confidence=self.stop_confidence)
         self.follower = LeadFollower(following_cfg)
         self.tracker = ObstacleTracker(following_cfg)
         self.radar = RadarFusion(radar or {})
@@ -135,10 +139,6 @@ class Pipeline:
 
         self._last_sim_time: float | None = None
         self._clock = 0.0
-        self._obstacle_stop_latched = False
-        self._avoid_was_active = False
-        self._lane_handover = False
-        self._handover_good = 0
 
     def _time(self, header: dict) -> tuple[float, float]:
         sim = header.get("sim_time")
@@ -157,10 +157,8 @@ class Pipeline:
 
     def reset(self) -> None:
         self.gate.reset()
-        self._obstacle_stop_latched = False
-        self._avoid_was_active = False
-        self._lane_handover = False
-        self._handover_good = 0
+        self.obstacle_gate.reset()
+        self.lanes.reset()
         self.avoidance.reset()
         self.follower.reset()
         self.tracker.reset()
@@ -176,9 +174,7 @@ class Pipeline:
         self.follower.reset()
         self.tracker.reset()
         self.radar.reset()
-        self._avoid_was_active = False
-        self._lane_handover = False
-        self._handover_good = 0
+        self.lanes.reset()
         return Control(seq=0, mode="stop", steer=0.0, speed=0.0, brake=1.0,
                        confidence=confidence, debug=debug)
 
@@ -323,7 +319,7 @@ class Pipeline:
             return self._stop(
                 {**debug, "reason": "obstacle_perception_error",
                  "error": obstacle_error}, obs.confidence)
-        if self._obstacle_stop_latched:
+        if self.obstacle_gate.latched:
             debug["target"] = 0.0
             control = self._stop(
                 {**debug, "reason": "obstacle_stop", "latched": True},
@@ -345,7 +341,7 @@ class Pipeline:
             obs, obstacles, lane_width, state.v, dt)
         debug["avoidance"] = avoidance.debug
         active = avoidance.active
-        started_avoid = active and not self._avoid_was_active
+        started_avoid, _ = self.lanes.on_avoidance(active)
         if started_avoid and self.target_detector is not None:
             # Re-seed the adjacent-lane detector at every new avoidance. A
             # long-lived detector can drift onto the ego lane after handover;
@@ -370,49 +366,21 @@ class Pipeline:
                 }
             if target_error is not None:
                 debug["target_lane_error"] = target_error
-        if self._avoid_was_active and not active:
-            self._lane_handover = True
-            self._handover_good = 0
-        self._avoid_was_active = active
 
-        if not active and self._lane_handover:
-            if (obs.valid and abs(obs.e) <= 0.8 and abs(obs.psi) <= 0.25
-                    and obs.confidence >= self.stop_confidence):
-                self._handover_good += 1
-            else:
-                self._handover_good = 0
-            if self._handover_good >= 5:
-                self._lane_handover = False
-            else:
-                debug["handover"] = True
-
-        # Select the lane model used for control and obstacle gating.
-        if active:
-            if target_obs is None or not target_obs.valid:
-                return self._stop(
-                    {**debug, "reason": "target_lane_lost"},
-                    target_obs.confidence if target_obs else 0.0)
-            control_lane = target_obs
-            path_offset = avoidance.offset - lane_width
-        elif self._lane_handover:
-            if target_obs is not None and target_obs.valid:
-                control_lane = target_obs
-                path_offset = -lane_width
-                debug["handover"] = True
-            elif obs.valid:
-                control_lane = obs
-                path_offset = 0.0
-                self._lane_handover = False
-            else:
-                return self._stop(
-                    {**debug, "reason": "lane_lost"}, obs.confidence)
-        else:
-            control_lane = obs
-            path_offset = 0.0
-
-        if not control_lane.valid:
-            return self._stop(
-                {**debug, "reason": "lane_lost"}, control_lane.confidence)
+        # Select the lane model used for control and obstacle gating; the
+        # handover window and the lost-lane reasons live in LaneManager.
+        selection = self.lanes.select(
+            obs, target_obs, active, avoidance.offset, lane_width)
+        if selection.handover:
+            debug["handover"] = True
+        if selection.reason is not None:
+            confidence = (selection.confidence
+                          if selection.confidence is not None
+                          else selection.lane.confidence)
+            return self._stop({**debug, "reason": selection.reason},
+                              confidence)
+        control_lane = selection.lane
+        path_offset = selection.path_offset
 
         # Use the selected lane for safety and control; keep the original lane
         # in debug for diagnosis.
@@ -480,34 +448,29 @@ class Pipeline:
         else:
             # E3.2: when possible, borrow the adjacent same-direction lane
             # around a static blocker. The path/stop gate remains authoritative.
-            obstacle = None
-            if obstacles:
-                obstacle = nearest_in_path(
-                    obstacles, control_lane, lane_width, self.path_margin,
-                    path_offset=path_offset,
-                    kappa_limit=(self.avoidance.path_kappa_limit
-                                 if active else None),
-                    width_cap=(lane_width / 2.0 if active else None),
-                    corridor_half_width=(self.avoidance.ego_half_width
-                                         if active else None))
-            if obstacle is not None:
-                debug["obstacle"] = obstacle.to_dict()
-                if obstacle.forward <= self.stop_distance:
-                    self._obstacle_stop_latched = True
-                    debug["target"] = 0.0
-                    control = self._stop(
-                        {**debug, "reason": "obstacle_stop"},
-                        control_lane.confidence)
-                    control.vis = control_lane.vis
-                    return control
-                if obstacle.forward <= self.slow_distance:
-                    cap = obstacle_speed_limit(
-                        obstacle, self.stop_distance, self.obstacle_decel)
-                    debug["obstacle_cap"] = round(cap, 3)
-                    if cap < target:
-                        target = cap
-                        if mode == "auto":
-                            mode = "follow"
+            gate_out = self.obstacle_gate.update(
+                obstacles, control_lane, lane_width,
+                path_offset=path_offset,
+                kappa_limit=(self.avoidance.path_kappa_limit
+                             if active else None),
+                width_cap=(lane_width / 2.0 if active else None),
+                corridor_half_width=(self.avoidance.ego_half_width
+                                     if active else None))
+            if gate_out.obstacle is not None:
+                debug["obstacle"] = gate_out.obstacle.to_dict()
+            if gate_out.stop:
+                debug["target"] = 0.0
+                control = self._stop(
+                    {**debug, "reason": "obstacle_stop"},
+                    control_lane.confidence)
+                control.vis = control_lane.vis
+                return control
+            if gate_out.cap is not None:
+                debug["obstacle_cap"] = round(gate_out.cap, 3)
+                if gate_out.cap < target:
+                    target = gate_out.cap
+                    if mode == "auto":
+                        mode = "follow"
         if active and avoidance.speed_cap is not None:
             target = min(target, avoidance.speed_cap)
             if mode == "auto":

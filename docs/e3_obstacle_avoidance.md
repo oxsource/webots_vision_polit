@@ -216,7 +216,7 @@ E3.0 未覆盖：相邻车道检测、静态/动态障碍物、变道、行人�
 ## 11. E3.1 落地结果（2026-11-25）
 
 - 新增 `server/src/perception/obstacles.py`：图像空间橙色锥桶/蓝色静态车检测，底部中心 `unproject` 到地面，输出 `kind/forward/lateral/width/confidence`。
-- `Pipeline` 只对 ego lane 走廊内最近障碍物限速：`forward ≤ 8 m` 时 `stop` 并锁存，防止检测闪烁导致重新起步；其他障碍物只记录不触发。
+- `server/src/decision/obstacle_gate.py` 只对 ego lane 走廊内最近障碍物限速：`forward ≤ 8 m` 时 `stop` 并锁存，防止检测闪烁导致重新起步；其他障碍物只记录不触发。
 - 场景与基础世界分离：`track/scenarios/e31_static.json`（车挡道、锥干扰）和 `e31_cone.json`（锥挡道、车干扰），生成 `track_obstacle*.wbt`；基础 `track.wbt` 仍无障碍。
 - 运行：`make gen-obstacle`、`make demo-obstacle`、`make smoke-obstacle`；换锥桶挡道场景通过 `OBSTACLE_SCENARIO`/`OBSTACLE_WORLD` 覆盖。
 
@@ -287,7 +287,7 @@ E3.3.0 选择**同车道慢速前车跟随**：前车由场景控制器沿 `trac
 - 车辆增加 77 GHz `Radar`（±45.8°、1–80 m、带噪声）；client 每帧上传 `radar.targets`，trace 记 `radar_raw`，回放可复现；`--radar` 启用融合（未指定 follow/avoid 时隐含 `--follow`）。
 - 雷达量到包围盒中心、方位角正=右、速度正=远离；融合换算常量在 `config.json` 的 `radar` 段。雷达替换纵向距离/距离率，相机保留类别与横向；未匹配的车道内目标生成 radar-only 轨迹（加塞雏形）；距离率 EMA(α=0.3)。
 - 实测：同段 599 帧单目 → 融合，距离 MAE 1.39 → 0.15 m、距离率 RMSE 1.5–2.5 → 0.31 m/s、符号翻转 12–15% → 2.3%、被消费间距误差 2.62 → 0.48 m、覆盖 478 → 505 帧；3 m/s 段距离率 RMSE 0.34 m/s；TTC 4–10 s 误差 0.43/1.21 s（5 m/s）和 0.38/1.35 s（3 m/s）；1–4 s 需 E3.3.1 急刹场景。
-- 验证：`make smoke-radar` 通过（hold 1 / resume 1、最小间距约 11.7 m、0 越界；26 s 仿真窗口）；`make regression-radar` 新录制 400 帧回放 0.000000；单测 125 个通过。
+- 验证：`make smoke-radar` 通过（hold 1 / resume 1、最小间距约 11.7 m、0 越界；26 s 仿真窗口）；`make regression-radar` 新录制 400 帧回放 0.000000；单测 136 个通过。
 - 丢失策略（2026-11-27 复核）：可信距离率区分“仍在接近”（停车）与“正在远离”（低速搜索）。3 m/s、30 s 窗口实测停车帧 148 → 25、圈数 0.228 → 0.305，最小间距 12.38 m、0 越界不变；前车在弯道远离时不再原地久停。选前车时同一位置优先 fusion/radar 而非纯 mono。
 - 多圈鲁棒性（2026-11-27）：开环脚本前车在闭环会永远绕行，旧“丢失即固定 3 m/s 搜索”比前车慢 → 自车逐圈落后、停住、被前车套圈穿过（240 s 3 圈 off_lane 0→58→1004）。修法（雷达可信路径）：丢失且远离时按最后测得车速巡航（`lost_search_at_lead_speed`）；“接近才停”限定在 `lost_hold_max_gap_m=28 m` 包络内；条件解除释放陈旧 hold。240 s 复测 3.45 圈、每帧都有前车、0 越界、最小间距 11.6–12.6 m，不再停/被套圈。单目路径不变。若自车因其它原因长停，开环前车仍可能更久后套圈（场景固有）。
 - 边界：单前向雷达在弯道仍有视场盲区（约 24 m 弧长）；覆盖传感器、1–4 s TTC 场景和切进行为仍是 E3.3.1 的前置条件。详见 [radar_fusion.md](radar_fusion.md)。

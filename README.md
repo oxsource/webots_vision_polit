@@ -7,7 +7,7 @@
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 125 个单测
+make check        # py_compile + 136 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
 make smoke-avoid  # 空场景借道：静态车挡道、左车道空，检查绕行/回原车道
@@ -75,6 +75,8 @@ server/
   src/decision/                   # 决策层
     avoidance.py                  # E3.2 空场景借道状态机
     following.py                  # E3.3.0 动态前车保距/停车/再起步
+    lanes.py                      # 控制车道仲裁 + 借道后 handover + 车道丢失
+    obstacle_gate.py              # E3.1 静态障碍物跟停/减速 + stop 锁存
     safety_gate.py                # 计时安全门控（冻结帧/超速/漂移/低置信）
   src/control/                    # 控制/输出层
     pure_pursuit.py               # Pure Pursuit + 曲率限速
@@ -86,7 +88,7 @@ server/
   src/teleop.py
   tools/replay.py                 # 回放回归
   tools/perception_audit.py       # 单目/雷达测距、测速、TTC 离线审计
-  tests/                          # 125 个单测
+  tests/                          # 136 个单测
 Makefile                          # check/smoke/regression/demo/radar/perception-audit
 docs/
   design.md                       # 方案设计与落地记录
@@ -289,7 +291,7 @@ E3.1 在双车道基线上加入静态交通锥/车辆检测，**只做跟停，
 
 - `track/scenarios/e31_static.json`：蓝色静态车挡住右车道，橙色交通锥在左车道作为干扰；`e31_cone.json` 反过来让交通锥挡道。
 - [server/src/perception/obstacles.py](server/src/perception/obstacles.py)：在图像空间做颜色/尺寸检测，取检测框底部中心反投影到地面，输出 `kind/forward/lateral/width/confidence`。不使用 Webots `Camera.recognition`。
-- `Pipeline` 增加障碍物路径门控：只有落在 ego lane 走廊内的最近障碍物会限速；距离 ≤ 8 m 时制动并**锁存 stop**，直到 server 重启或人工 `stop`/重新起步，避免检测闪烁导致再次起步。
+- [server/src/decision/obstacle_gate.py](server/src/decision/obstacle_gate.py)：障碍物路径门控（`Pipeline` 只装配和输出）。只有落在 ego lane 走廊内的最近障碍物会限速；距离 ≤ 8 m 时制动并**锁存 stop**，直到 server 重启或人工 `stop`/重新起步，避免检测闪烁导致再次起步。
 - 障碍物真值只用于生成场景，server 控制链路只读相机；`control.jsonl` 记录检测列表、`obstacle_stop` 和 `obstacles` 指标。
 - 场景世界通过 `tools/gen_track.py --scenario ... --out ...` 生成，基础 `track.wbt` 仍保持无障碍。
 
@@ -327,7 +329,7 @@ E3.2 在 E3.1 跟停之上增加**受控借道**，边界是“空场景 + 左�
 
 - 静态车挡右车道时，前视相机确认相邻左车道 30 m 内无目标；`--avoid` 下减速、向左偏移 3.5 m、通过 blocker、再回右车道。
 - [server/src/decision/avoidance.py](server/src/decision/avoidance.py)：`cruise → shift → pass → return` 状态机；默认关闭，E3.1 场景仍只跟停。
-- 目标左车道由第二个 `LaneDetector` 跟踪，每次借道开始时重置；主检测器继续跟踪右车道，完成后再 handover。
+- 目标左车道由第二个 `LaneDetector` 跟踪，每次借道开始时重置；主检测器继续跟踪右车道，完成后再 handover。车道仲裁（哪个模型驱动控制、handover 稳定帧、车道丢失）在 [server/src/decision/lanes.py](server/src/decision/lanes.py)。
 - 借道期间用 ego 半宽 + 近距宽度裁剪 + 曲率上限判断实际路径间距，避免跨中心虚线时主模型抖动或检测框裁切导致误停。
 - `track/scenarios/e32_static_avoid.json` 生成 `client/worlds/track_obstacle_avoid.wbt`；基础 `track.wbt` 和 E3.1 场景不受影响。
 
@@ -440,7 +442,7 @@ make regression-follow
 python3 -m unittest discover -s server/tests -v
 ```
 
-125 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停、空场景借道/回原车道/目标车道丢失、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
+136 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
 
 ## 已知事项
 
