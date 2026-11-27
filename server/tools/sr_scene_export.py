@@ -54,6 +54,33 @@ def load_lane_width() -> float:
         return 4.0
 
 
+def load_lane_reference() -> float:
+    if not CONFIG_PATH.exists():
+        return 7.0
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return float((data.get("lane") or {}).get("reference_x", 7.0))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return 7.0
+
+
+def load_sensor_meta() -> dict:
+    """Sensor fields shown by the SR coverage overlays (config + proto)."""
+    camera_fov = 1.2
+    radar_range = 80.0
+    radar_fov = 1.6  # VisionCar.proto Radar.horizontalFieldOfView
+    if CONFIG_PATH.exists():
+        try:
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            camera_fov = float((data.get("camera") or {}).get("fov", camera_fov))
+            radar = data.get("radar") or {}
+            radar_range = float(radar.get("max_range_m", radar_range))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+    return {"camera_hfov_rad": camera_fov, "radar_hfov_rad": radar_fov,
+            "radar_range_m": radar_range}
+
+
 def read_trace(run_dir: Path) -> list[dict]:
     path = run_dir / "control.jsonl"
     records: list[dict] = []
@@ -99,6 +126,8 @@ class Centerline:
         half = track.road_width / 2.0
         self.left = self._offset(half)
         self.right = self._offset(-half)
+        self.shoulder_left = self._offset(half + 2.5)
+        self.shoulder_right = self._offset(-(half + 2.5))
 
     def _offset(self, offset: float) -> list[list[float]]:
         return [[round(x - offset * math.sin(yaw), 3),
@@ -146,6 +175,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
     fusion = RadarFusion(load_radar_config())
     centerline = Centerline(spacing)
     lane_width = load_lane_width()
+    lane_reference = load_lane_reference()
 
     out_dir.mkdir(parents=True, exist_ok=True)
     out_frames = out_dir / "frames"
@@ -163,6 +193,15 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
         yaw = float(record.get("yaw") or 0.0)
         seq = int(record.get("seq", index + 1))
         debug = (record.get("control") or {}).get("debug") or {}
+        ego_lane = debug.get("ego_lane") or {}
+        lane = {
+            "valid": bool(ego_lane.get("valid", False)),
+            "e": round(float(ego_lane.get("e", debug.get("e", 0.0))), 4),
+            "psi": round(float(ego_lane.get("psi", debug.get("psi", 0.0))), 4),
+            "kappa": round(float(debug.get("kappa", 0.0)), 5),
+            "confidence": round(float(ego_lane.get(
+                "confidence", debug.get("confidence", 0.0))), 3),
+        }
         path.append([round(ex, 3), round(ey, 3), 0.03])
 
         radar = []
@@ -245,6 +284,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
                 "v": round(float(record.get("client_v", 0.0)), 3),
             },
             "camera": camera,
+            "lane": lane,
             "radar": radar,
             "objects": objects,
             "tracks": tracks,
@@ -262,13 +302,17 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             "pose": "simulation localization (gps/yaw); render scaffold only",
             "truth_fed_back": False,
             "lane_width_m": lane_width,
+            "lane_reference_m": lane_reference,
             "sample_stride": stride,
             "frames": len(scene_frames),
+            "sensors": load_sensor_meta(),
         },
         "static": {
             "centerline": centerline.points(),
             "road_left": centerline.left,
             "road_right": centerline.right,
+            "shoulder_left": centerline.shoulder_left,
+            "shoulder_right": centerline.shoulder_right,
             "path": path,
         },
         "frames": scene_frames,

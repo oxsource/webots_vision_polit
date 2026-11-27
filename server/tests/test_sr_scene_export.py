@@ -25,6 +25,11 @@ def record(seq=1, sim_time=0.05, x=10.0, y=20.0, yaw=0.0):
             "brake": 0.0,
             "debug": {
                 "target": 1.0,
+                "e": 0.0,
+                "psi": 0.0,
+                "kappa": 0.0,
+                "ego_lane": {"valid": True, "e": 0.0, "psi": 0.0,
+                             "confidence": 0.9},
                 "obstacles": [{"kind": "car", "forward": 12.0, "lateral": 0.0,
                                "width": 1.8, "confidence": 0.9}],
                 "tracks": [{"id": 1, "kind": "car", "source": "fusion",
@@ -61,9 +66,14 @@ class SrSceneExportTests(unittest.TestCase):
             self.assertGreater(len(scene["static"]["centerline"]), 100)
             self.assertEqual(len(scene["static"]["road_left"]),
                              len(scene["static"]["centerline"]))
+            self.assertEqual(len(scene["static"]["shoulder_left"]),
+                             len(scene["static"]["centerline"]))
+            self.assertIn("camera_hfov_rad", scene["meta"]["sensors"])
             frame = scene["frames"][0]
             self.assertEqual(frame["camera"], "frames/000001.jpg")
             self.assertTrue((out / "frames" / "000001.jpg").exists())
+            self.assertTrue(frame["lane"]["valid"])
+            self.assertAlmostEqual(frame["lane"]["e"], 0.0)
             self.assertAlmostEqual(frame["ego"]["x"], 10.0)
             # radar distance 10 m -> forward 11.58 m -> world x 21.58 m
             self.assertGreater(frame["radar"][0]["x"], 21.0)

@@ -1,7 +1,7 @@
 # SR 行车环境渲染：初步可行性分析
 
 - 分支：`feat/sr-road-reconstruction`
-- 状态：可行性分析 + **F0 骨架已实现并验证**（three.js 主路径）
+- 状态：可行性分析 + **F0/F1 已实现并验证**（three.js 主路径）
 - 日期：2026-11-27
 - 决策：**three.js 负责 SR 主渲染；Rerun 仅作离线 Debug 数据视图**（不承担 SR 画面与量产 HMI）
 - 输入：Webots 相机 + 雷达（现有感知/跟踪/决策输出），three.js 场景渲染，Kit Cidade Low Poly 低模城市资产
@@ -107,8 +107,8 @@ viewer_three/（three.js，SR 主视图）         rerun viewer（Debug：3D/2D/
 
 1. **自车与轨迹**：`gps+yaw` 画车体框与历史轨迹（Webots GPS 是仿真定位真值；仅作为“仿真定位/渲染脚手架”，回灌控制禁止）。
 2. **道路与车道**：两档：
-   - `map`（F0 已有基础路面/边界，F1 细化标线与材质）：用 `track/track.json` 生成环道网格（8 m 路面 + 路肩/人行道），与真实世界一致；
-   - `sensor`（对比）：用逐帧 `e/psi/kappa` 生成前方 ~30 m 的车道带，随时间衰减叠加，展示单目感知的实际覆盖与抖动。
+   - `map`（F0/F1 已实现路面/路肩/边界/中心线）：用 `track/track.json` 生成环道网格（8 m 路面 + 路肩），与真实世界一致；
+   - `sensor`（F1 已叠加车道带）：用逐帧 `e/psi/kappa` 生成前方 ~30 m 的车道带，随时间更新，展示单目感知的实际覆盖与抖动。
 3. **雷达点**：`radar_raw` 经生产常量（`RadarFusion.to_ego`）转 ego 坐标，落在地面稍上方，按距离率着色；显示 FOV 楔形。
 4. **目标框**：`debug.obstacles`（单目）与 `debug.tracks`（融合/radar-only）分别着色；标签带 source、id、TTC。
 5. **相机**：SR 里只做小窗 PIP（原始画面，默认每 20 帧刷新）；Rerun Debug 里做完整 2D 面板/像平面/视锥。
@@ -146,10 +146,34 @@ viewer_three/（three.js，SR 主视图）         rerun viewer（Debug：3D/2D/
 | 阶段 | 内容 | 验收 | 估时 |
 | --- | --- | --- | --- |
 | F0（已完成） | `sr_scene_export.py`：trace → `scene.json`（自车/轨迹、雷达点、目标框、道路面/边界/中心线、HUD）；`viewer_three/`（固定追尾/俯视、播放/暂停/步进） | 历史 run 浏览器回放、无 console 错误；SR 视图固定；不碰控制链路 | 0.5–1 天 |
-| F1 | 覆盖扇区 + 车道标线/材质细化 + `sensor` 车道带叠加 | 与 `track.json` 几何一致；SR 只显示观测扇区 | 1 天 |
+| F1（已完成） | 覆盖扇区（相机/雷达）+ 路肩与车道标线细化 + `sensor` 车道带（`e/ψ/κ`，可开关）；越肩追尾视角 | 与 `track.json` 几何一致；SR 只显示观测扇区；浏览器回放无 console 错误 | 1 天 |
 | F2 | Kit 资产接入（GLTFLoader/InstancedMesh/坐标缩放）+ SR 视觉语言（类别色、HUD、光照/天空） | 建筑/树木沿道路合理；回放 ≥20 Hz、无闪烁、两次导出一致 | 1 天 |
 | F3 | `sensor` 道路模式与 map 对比；Rerun Debug 导出 | 能看出感知覆盖边界与抖动；Debug 时序与 SR 对齐 | 0.5–1 天 |
 | F4（可选） | 在线 `--sr` 后台场景流 | p95 不退化、黄金回放不变 | 1 天 |
+
+### 5.1 进展与交接（2026-11-27）
+
+- 分支 `feat/sr-road-reconstruction`；F0 提交 `10cbf57`（`feat: add SR HMI scene export and three.js viewer (F0)`），F1 随本提交引入。
+- 已落地：
+  - `server/tools/sr_scene_export.py`：trace → `scene.json`（世界系自车/轨迹、map 路面/路肩/边界/虚线中心线、`meta.sensors`、逐帧 `lane{e,psi,kappa,valid,confidence}`、雷达世界点、融合/radar-only 目标框、HUD、帧拷贝、`--stride`）。
+  - `viewer_three/`：three@0.187.0 本地 vendored（MIT），无构建；固定追尾（越肩）/俯视视角、20 Hz 插值回放、覆盖扇区、感知车道带（`L` 开关）、目标框、雷达点、相机 PIP、HUD、单帧步进；`window.__sr` 供调试。
+  - `make sr-export|sr-view|sr-demo`；`viewer_three/data/` 与 `assets/` gitignored。
+  - 测试：`test_sr_scene_export.py`（坐标换算/雷达世界点/路肩/车道字段/帧拷贝/stride），全套 138 通过。
+- 验证：雷达 `run_20261127-144402`（1889 采样、400 图、scene 1.07 MB）与单目 `run_20261127-141340` 浏览器回放；追尾/俯视截图正常；无 console 错误；未触碰 server/控制链路与黄金回放。
+- 复现：
+
+```bash
+make sr-export SR_RUN=server/artifacts/run_20261127-144402
+make sr-view   SR_RUN=server/artifacts/run_20261127-144402
+# http://localhost:8000/?scene=data/<run>/scene.json
+```
+
+- 下一步 F2 清单：
+  1. 从 `kayquer/kit-cidade-lowpoly` 取建筑/树木/街具/地形子集到 gitignored `assets/`（保留 LICENSE/来源）；
+  2. 先拿 1 个 GLB 校准：glTF Y-up、front `-Z` → 世界 Z-up 的固定旋转 + ~3× 玩具比例缩放（常量进导出器/查看器配置，不写死在布点逻辑）；
+  3. 用固定种子沿 `track.json` 两侧确定性布点，`InstancedMesh` 控制 draw call；
+  4. 加天空/雾/光照与类别色，验收 ≥20 Hz 回放、无闪烁、同 run 两次导出一致；
+  5. 文档与验收数据更新（F2 行、README 边界）。
 
 ## 6. 风险与待确认
 

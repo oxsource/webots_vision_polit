@@ -13,6 +13,7 @@ const state = {
   playing: true,
   speed: 1,
   view: 'chase',
+  showLane: true,
   pipSrc: null,
   hudAt: 0,
 };
@@ -31,6 +32,7 @@ const hud = {
   viewChase: el('btn-chase'),
   viewBird: el('btn-bird'),
   speedBtn: el('btn-speed'),
+  laneBtn: el('btn-lane'),
   progress: el('progress-bar'),
   error: el('error'),
 };
@@ -78,6 +80,55 @@ const nose = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.2, 0.35),
 nose.position.set(2.35, 0, 0.55);
 egoGroup.add(body, cabin, nose);
 scene.add(egoGroup);
+
+function sectorFan(hfov, inner, outer, color, opacity) {
+  const segments = 28;
+  const positions = [];
+  const point = (r, a) => [r * Math.cos(a), r * Math.sin(a), 0.055];
+  for (let i = 0; i < segments; i += 1) {
+    const a0 = -hfov / 2 + (hfov * i) / segments;
+    const a1 = -hfov / 2 + (hfov * (i + 1)) / segments;
+    const i0 = point(inner, a0);
+    const o0 = point(outer, a0);
+    const o1 = point(outer, a1);
+    const i1 = point(inner, a1);
+    positions.push(...i0, ...o0, ...o1, ...i0, ...o1, ...i1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    color, transparent: true, opacity, depthWrite: false,
+    side: THREE.DoubleSide,
+  }));
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+const sensorGroup = new THREE.Group();
+egoGroup.add(sensorGroup);
+
+const LANE_N = 24;
+const laneBand = new THREE.Mesh(new THREE.BufferGeometry(),
+  new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true,
+    opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }));
+laneBand.renderOrder = 2;
+const laneEdgeMat = new THREE.LineBasicMaterial({ color: 0xcdf4ff,
+  transparent: true, opacity: 0.6 });
+const laneLeft = new THREE.Line(new THREE.BufferGeometry(), laneEdgeMat);
+const laneRight = new THREE.Line(new THREE.BufferGeometry(), laneEdgeMat);
+laneBand.visible = false;
+laneLeft.visible = false;
+laneRight.visible = false;
+const laneMeshPos = new Float32Array((LANE_N - 1) * 6 * 3);
+const laneEdgeL = new Float32Array(LANE_N * 3);
+const laneEdgeR = new Float32Array(LANE_N * 3);
+laneBand.geometry.setAttribute('position',
+  new THREE.BufferAttribute(laneMeshPos, 3));
+laneLeft.geometry.setAttribute('position',
+  new THREE.BufferAttribute(laneEdgeL, 3));
+laneRight.geometry.setAttribute('position',
+  new THREE.BufferAttribute(laneEdgeR, 3));
+egoGroup.add(laneBand, laneLeft, laneRight);
 
 const lineMat = (color, opacity) => new THREE.LineBasicMaterial({
   color, transparent: true, opacity });
@@ -156,7 +207,7 @@ function setLine(line, points, material, dashed = false) {
   return created;
 }
 
-function buildRoadMesh(left, right) {
+function buildRibbon(left, right, color, yOffset = 0) {
   const positions = [];
   const count = Math.min(left.length, right.length);
   if (count < 3) return;
@@ -166,18 +217,32 @@ function buildRoadMesh(left, right) {
     const r0 = right[i];
     const l1 = left[j];
     const r1 = right[j];
-    positions.push(l0.x, l0.y, l0.z, r0.x, r0.y, r0.z, r1.x, r1.y, r1.z);
-    positions.push(l0.x, l0.y, l0.z, r1.x, r1.y, r1.z, l1.x, l1.y, l1.z);
+    const z = yOffset;
+    positions.push(l0.x, l0.y, l0.z + z, r0.x, r0.y, r0.z + z,
+      r1.x, r1.y, r1.z + z);
+    positions.push(l0.x, l0.y, l0.z + z, r1.x, r1.y, r1.z + z,
+      l1.x, l1.y, l1.z + z);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-    color: 0x242a31, roughness: 1.0, metalness: 0.0,
+    color, roughness: 1.0, metalness: 0.0,
     side: THREE.DoubleSide, polygonOffset: true,
     polygonOffsetFactor: 1, polygonOffsetUnits: 1,
   }));
   scene.add(mesh);
+}
+
+function buildSensors(meta) {
+  const sensors = meta.sensors || {};
+  const camera = sensors.camera_hfov_rad ?? 1.2;
+  const radar = sensors.radar_hfov_rad ?? 1.6;
+  const range = sensors.radar_range_m ?? 80;
+  sensorGroup.add(sectorFan(camera, 2.2, Math.min(30, range),
+    0x4fc3ff, 0.07));
+  sensorGroup.add(sectorFan(radar, 2.2, Math.min(46, range),
+    0xb18cff, 0.035));
 }
 
 function buildStatic(data) {
@@ -185,8 +250,14 @@ function buildStatic(data) {
   const center = (data.static?.centerline || []).map(vec);
   const left = (data.static?.road_left || []).map(vec);
   const right = (data.static?.road_right || []).map(vec);
+  const shoulderLeft = (data.static?.shoulder_left || []).map(vec);
+  const shoulderRight = (data.static?.shoulder_right || []).map(vec);
   const path = (data.static?.path || []).map(vec);
-  buildRoadMesh(left, right);
+  if (shoulderLeft.length && shoulderRight.length) {
+    buildRibbon(shoulderLeft, left, 0x1b2a20, -0.01);
+    buildRibbon(right, shoulderRight, 0x1b2a20, -0.01);
+  }
+  buildRibbon(left, right, 0x2b3138, 0);
   if (center.length) {
     centerline = setLine(null, center, new THREE.LineDashedMaterial({
       color: 0xe8eef5, dashSize: 2.5, gapSize: 2.0,
@@ -238,6 +309,51 @@ function updateTracks(frame, nextFrame, mix) {
   });
 }
 
+function updateLaneBand(frame) {
+  const lane = frame.lane;
+  const show = state.showLane && lane && lane.valid;
+  laneBand.visible = show;
+  laneLeft.visible = show;
+  laneRight.visible = show;
+  if (!show) return;
+  const meta = state.data.meta || {};
+  const half = (meta.lane_width_m ?? 4.0) / 2;
+  const ref = meta.lane_reference_m ?? 7.0;
+  const s1 = ref + 28;
+  const tanPsi = Math.tan(lane.psi || 0);
+  const left = [];
+  const right = [];
+  for (let i = 0; i < LANE_N; i += 1) {
+    const s = ref + (s1 - ref) * (i / (LANE_N - 1));
+    const ds = s - ref;
+    const center = (lane.e || 0) + tanPsi * ds
+      + 0.5 * (lane.kappa || 0) * ds * ds;
+    left.push([s, center + half, 0.09]);
+    right.push([s, center - half, 0.09]);
+  }
+  let offset = 0;
+  for (let i = 0; i < LANE_N - 1; i += 1) {
+    const l0 = left[i];
+    const r0 = right[i];
+    const l1 = left[i + 1];
+    const r1 = right[i + 1];
+    laneMeshPos.set([...l0, ...r0, ...r1], offset);
+    offset += 9;
+    laneMeshPos.set([...l0, ...r1, ...l1], offset);
+    offset += 9;
+  }
+  for (let i = 0; i < LANE_N; i += 1) {
+    laneEdgeL.set(left[i], i * 3);
+    laneEdgeR.set(right[i], i * 3);
+  }
+  laneBand.geometry.attributes.position.needsUpdate = true;
+  laneLeft.geometry.attributes.position.needsUpdate = true;
+  laneRight.geometry.attributes.position.needsUpdate = true;
+  laneBand.geometry.computeBoundingSphere();
+  laneLeft.geometry.computeBoundingSphere();
+  laneRight.geometry.computeBoundingSphere();
+}
+
 function updateHud(frame, ego, now) {
   if (now - state.hudAt < 90) return;
   state.hudAt = now;
@@ -259,19 +375,19 @@ function updateHud(frame, ego, now) {
 }
 
 function updateCamera(ego, dt) {
-  const back = 9.5;
-  const height = 4.6;
   const eye = new THREE.Vector3();
   const look = new THREE.Vector3();
   if (state.view === 'bird') {
-    eye.set(ego.x, ego.y, 42);
+    eye.set(ego.x, ego.y, 55);
     look.set(ego.x, ego.y, 0);
     camera.up.set(0, 1, 0);
   } else {
-    eye.set(ego.x - Math.cos(ego.yaw) * back,
-      ego.y - Math.sin(ego.yaw) * back, height);
-    look.set(ego.x + Math.cos(ego.yaw) * 6.5,
-      ego.y + Math.sin(ego.yaw) * 6.5, 0.9);
+    const back = 10.0;
+    const side = 1.8;
+    eye.set(ego.x - Math.cos(ego.yaw) * back - Math.sin(ego.yaw) * side,
+      ego.y - Math.sin(ego.yaw) * back + Math.cos(ego.yaw) * side, 5.4);
+    look.set(ego.x + Math.cos(ego.yaw) * 7.0,
+      ego.y + Math.sin(ego.yaw) * 7.0, 0.9);
     camera.up.set(0, 0, 1);
   }
   const k = 1 - Math.exp(-(state.view === 'bird' ? 9 : 5) * dt);
@@ -289,6 +405,7 @@ function renderFrame() {
   const mix = Math.min(1, Math.max(0, (state.time - ego.frame.t) / span));
   updateRadar(ego.frame);
   updateTracks(ego.frame, ego.next, mix);
+  updateLaneBand(ego.frame);
   return ego;
 }
 
@@ -331,10 +448,15 @@ function bindUi() {
     state.speed = state.speed === 1 ? 2 : 1;
     hud.speedBtn.textContent = `${state.speed}×`;
   };
+  hud.laneBtn.onclick = () => {
+    state.showLane = !state.showLane;
+    hud.laneBtn.classList.toggle('active', state.showLane);
+  };
   window.addEventListener('keydown', (event) => {
     if (event.code === 'Space') { event.preventDefault(); setPlaying(!state.playing); }
     if (event.key === '1') setView('chase');
     if (event.key === '2') setView('bird');
+    if (event.key === 'l' || event.key === 'L') hud.laneBtn.onclick();
     if (event.key === 'ArrowLeft') step(-1);
     if (event.key === 'ArrowRight') step(1);
   });
@@ -362,10 +484,13 @@ async function main() {
     hud.meta.textContent = `${data.meta?.frames ?? data.frames.length} samples · `
       + `${data.meta?.coordinate ?? ''}`;
     buildStatic(data);
+    buildSensors(data.meta || {});
     bindUi();
     const ego0 = data.frames[0].ego;
-    camEye.set(ego0.x, ego0.y - 9.5, 4.6);
-    camLook.set(ego0.x, ego0.y, 0.9);
+    camEye.set(ego0.x - Math.cos(ego0.yaw) * 10 - Math.sin(ego0.yaw) * 1.8,
+      ego0.y - Math.sin(ego0.yaw) * 10 + Math.cos(ego0.yaw) * 1.8, 5.4);
+    camLook.set(ego0.x + Math.cos(ego0.yaw) * 7,
+      ego0.y + Math.sin(ego0.yaw) * 7, 0.9);
     window.__sr = { state, scene, camera, renderer, egoGroup, trackPool };
     requestAnimationFrame(tick);
   } catch (error) {
