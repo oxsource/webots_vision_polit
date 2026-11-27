@@ -210,6 +210,7 @@ def main() -> None:
     except Exception:
         fov = 1.2
     gps = enable_optional(driver, config["devices"]["gps"], period_ms)
+    radar = enable_optional(driver, config["devices"].get("radar", "radar"), period_ms)
     imu = enable_optional(driver, config["devices"]["inertial_unit"], period_ms)
     gyro = enable_optional(driver, config["devices"]["gyro"], period_ms)
     left_steer_sensor = enable_optional(
@@ -232,6 +233,26 @@ def main() -> None:
                    "q": jpeg_quality},
         "control_hz": hz,
     }
+    if radar is not None:
+        try:
+            hello["radar"] = {
+                "min_range": float(radar.getMinRange()),
+                "max_range": float(radar.getMaxRange()),
+                "hfov": float(radar.getHorizontalFov()),
+                "vfov": float(radar.getVerticalFov()),
+            }
+            print(
+                f"[client] radar on: range={hello['radar']['min_range']:.1f}-"
+                f"{hello['radar']['max_range']:.1f} m "
+                f"hfov={hello['radar']['hfov']:.2f} rad",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"[client] radar unavailable: {exc}", flush=True)
+            radar = None
+
+    if radar is None:
+        print("[client] radar off (no device)", flush=True)
 
     driver.setBrakeIntensity(1.0)
     driver.setCruisingSpeed(0.0)
@@ -297,11 +318,33 @@ def main() -> None:
                             if gps is not None:
                                 header["gps"] = [float(v) for v in gps.getValues()]
                             if imu is not None:
-                                header["yaw"] = float(imu.getRollPitchYaw()[2])
+                                rpy = imu.getRollPitchYaw()
+                                header["yaw"] = float(rpy[2])
+                                header["roll"] = float(rpy[0])
+                                header["pitch"] = float(rpy[1])
+                            if gyro is not None:
+                                g = gyro.getValues()
+                                header["gyro"] = [float(g[0]), float(g[1]),
+                                                  float(g[2])]
                             if left_steer_sensor is not None and right_steer_sensor is not None:
                                 header["steer_measured"] = 0.5 * (
                                     float(left_steer_sensor.getValue())
                                     + float(right_steer_sensor.getValue()))
+                            if radar is not None:
+                                try:
+                                    targets = radar.getTargets()
+                                    header["radar"] = {
+                                        "targets": [
+                                            [round(float(t.distance), 3),
+                                             round(float(t.speed), 3),
+                                             round(float(t.azimuth), 4),
+                                             round(float(t.receiver_power), 1)]
+                                            for t in targets[:12]
+                                        ]
+                                    }
+                                except Exception as exc:
+                                    header["radar"] = {
+                                        "targets": [], "error": str(exc)[:60]}
                             try:
                                 send_message(sock, FRAME, seq, header, jpg.tobytes())
                                 pending_seq = seq

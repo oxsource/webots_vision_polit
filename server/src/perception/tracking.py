@@ -26,6 +26,9 @@ class TrackedObstacle:
     width: float
     confidence: float
     range_rate: float = 0.0       # m/s, + opening, - closing
+    source: str = "mono"          # mono | radar | fusion
+    sigma_range: float | None = None
+    sigma_rate: float | None = None
     age_s: float = 0.0
     missed_s: float = 0.0
     last_seen: float = 0.0
@@ -41,6 +44,11 @@ class TrackedObstacle:
             "width": round(self.width, 3),
             "confidence": round(self.confidence, 3),
             "range_rate": round(self.range_rate, 3),
+            "source": self.source,
+            "sigma_range": (round(self.sigma_range, 3)
+                            if self.sigma_range is not None else None),
+            "sigma_rate": (round(self.sigma_rate, 3)
+                           if self.sigma_rate is not None else None),
             "age_s": round(self.age_s, 3),
             "missed_s": round(self.missed_s, 3),
             "hits": self.hits,

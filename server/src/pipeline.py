@@ -22,6 +22,7 @@ import numpy as np
 from perception.lanes import CameraModel, LaneDetector, LaneObservation
 from perception.obstacles import (ObstacleDetector, ObstacleObservation,
                                   nearest_in_path, obstacle_speed_limit)
+from perception.radar import RadarFusion, parse_targets
 from perception.tracking import ObstacleTracker
 from policy.pure_pursuit import PolicyConfig, PurePursuitPolicy, VehicleState
 from avoidance import AvoidancePlanner
@@ -74,6 +75,7 @@ class Pipeline:
         obstacle: dict | None = None,
         avoidance: dict | None = None,
         following: dict | None = None,
+        radar: dict | None = None,
         detector: LaneDetector | None = None,
         target_detector: LaneDetector | None = None,
         obstacle_detector: ObstacleDetector | None = None,
@@ -110,6 +112,8 @@ class Pipeline:
         self.avoidance = AvoidancePlanner(avoidance or {})
         self.follower = LeadFollower(following_cfg)
         self.tracker = ObstacleTracker(following_cfg)
+        self.radar = RadarFusion(radar or {})
+        self.radar_enabled = bool(self.radar.enabled)
 
         camera_model = CameraModel.from_config(camera)
         lane_args = {
@@ -202,6 +206,7 @@ class Pipeline:
         self.avoidance.reset()
         self.follower.reset()
         self.tracker.reset()
+        self.radar.reset()
         self.controller.reset()
 
     def _stop(self, debug: dict, confidence: float = 0.0) -> Control:
@@ -212,6 +217,7 @@ class Pipeline:
         self.avoidance.reset()
         self.follower.reset()
         self.tracker.reset()
+        self.radar.reset()
         self._avoid_was_active = False
         self._lane_handover = False
         self._handover_good = 0
@@ -505,6 +511,13 @@ class Pipeline:
             # time-gap range law. A dynamic leader stops/resumes without the
             # E3.1 static-obstacle latch.
             tracks = self.tracker.update(obstacles, state.v, now)
+            if self.radar_enabled:
+                radar_targets = parse_targets(header.get("radar"),
+                                              self.radar.max_targets)
+                tracks, radar_debug = self.radar.update(
+                    radar_targets, tracks, control_lane, lane_width, now)
+                if radar_debug:
+                    debug["radar"] = radar_debug
             debug["tracks"] = [track.to_dict() for track in tracks]
             following = self.follower.update(
                 tracks, control_lane, lane_width, state.v, now)

@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from main import load_config  # noqa: E402
+from perception.radar import apply_follow_tuning  # noqa: E402
 from pipeline import Control, Pipeline, TeleopCommand  # noqa: E402
 
 FIELDS = ("steer", "speed", "confidence")
@@ -60,6 +61,7 @@ def build_header(rec: dict) -> dict:
         "steer_measured": rec.get("steer_measured"),
         "yaw": rec.get("yaw"),
         "gps": rec.get("gps"),
+        "radar": rec.get("radar_raw"),
     }
 
 
@@ -115,6 +117,7 @@ def build_pipeline(config: dict) -> Pipeline:
         obstacle=config.get("obstacle"),
         avoidance=config.get("avoidance"),
         following=config.get("following"),
+        radar=config.get("radar"),
     )
 
 
@@ -122,7 +125,8 @@ def replay_run(run_dir: Path, tolerance: float = 2e-3,
                overlay_dir: Path | None = None,
                write_report: bool = True,
                avoid: bool = False,
-               follow: bool = False) -> dict:
+               follow: bool = False,
+               radar: bool = False) -> dict:
     records = load_records(run_dir)
     frames = [(seq, path) for seq, path in frame_files(run_dir) if seq in records]
     if not frames:
@@ -134,6 +138,11 @@ def replay_run(run_dir: Path, tolerance: float = 2e-3,
         config.setdefault("avoidance", {})["enabled"] = True
     if follow:
         config.setdefault("following", {})["enabled"] = True
+    if radar:
+        config.setdefault("radar", {})["enabled"] = True
+        if not follow and not avoid:
+            config.setdefault("following", {})["enabled"] = True
+        apply_follow_tuning(config)
     pipeline = build_pipeline(config)
     max_abs: dict[str, float] = {}
     mismatch_counts: dict[str, int] = {}
@@ -198,6 +207,8 @@ def parse_args() -> argparse.Namespace:
                         help="enable E3.2 empty-scene lane-change avoidance")
     parser.add_argument("--follow", action="store_true",
                         help="enable E3.3.0 dynamic lead-vehicle following")
+    parser.add_argument("--radar", action="store_true",
+                        help="enable radar+camera fusion (implies --follow)")
     args = parser.parse_args()
     if args.avoid and args.follow:
         parser.error("--avoid and --follow are mutually exclusive")
@@ -207,7 +218,8 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     report = replay_run(Path(args.run), args.tolerance, args.overlay_dir,
-                        avoid=args.avoid, follow=args.follow)
+                        avoid=args.avoid, follow=args.follow,
+                        radar=args.radar)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if not report["contiguous"]:
         print("[replay] warning: frame sequence has gaps; golden replay may drift")

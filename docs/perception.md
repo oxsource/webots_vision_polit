@@ -2,10 +2,10 @@
 
 Status: draft, 2026-11-27. This document fixes *what perception must deliver*
 and *which sensing is sufficient for which capability*. It is the response to
-the measured shortfall in [perception_audit.md](perception_audit.md). It does
-not change the running demo: the current interfaces
-(`LaneObservation`, `ObstacleObservation`, `TrackedObstacle`) keep working, and
-the fields marked *new* are the target for E3.3.1 and later.
+the measured shortfall in [perception_audit.md](perception_audit.md). The
+radar+camera fusion prototype in [radar_fusion.md](radar_fusion.md) is the
+first implementation of section 6 step 1; the monocular behaviour is unchanged
+and still the default. Fields marked *new* remain the target for E3.3.1.
 
 Scope note: the deliverable is a simulation demo with **contract fields
 reserved for a real vehicle**, not a claim of real-car readiness.
@@ -23,8 +23,9 @@ reserved for a real vehicle**, not a claim of real-car readiness.
 
 ## 2. Reference points: range is not gap
 
-The audit found up to 5 m difference between line-of-sight range and the
-along-lane gap on the 15 m-radius curve. Both are legitimate and they are not
+The audit found metres of difference between the ego-frame x gap and the
+along-lane gap on the 15 m-radius curve: -5.4 m at 20 m of arc and -16 m at
+30 m (geometry, not sensor error). Both are legitimate and they are not
 interchangeable.
 
 | Quantity | Definition | Consumer |
@@ -75,9 +76,10 @@ Contract rules:
   segmentation failure are different reasons for "no object".
 
 Current code status: `LaneObservation` has no `horizon_m`; `ObstacleObservation`
-has `forward`/`lateral`/`width` only; `TrackedObstacle` adds `range_rate` but
-no uncertainty; there is no health stream. These are the gaps this spec names,
-not code to add in this milestone.
+has `forward`/`lateral`/`width` only; `TrackedObstacle` now carries `source`
+(`mono`/`radar`/`fusion`) and optional `sigma_range`/`sigma_rate`, filled by the
+radar fusion; there is no health/degraded stream yet. These are the remaining
+gaps this spec names.
 
 ## 4. Capability matrix
 
@@ -91,7 +93,7 @@ does.
 | Static obstacle stop (E3.1) | class + range ≤ 15 m | mono | static, in-path, colour-convention class | works; AEB *static longitudinal subset* |
 | Empty-scene lane change (E3.2) | lane model + adjacent lane | mono | no rear/side traffic | works as demo; not a safe lane change |
 | Same-lane slow lead (E3.3.0) | class + range 10–15 m | mono | lead in FOV, gap ≥ 10 m, ≤ 4 m/s lead | works; gap-following subset, 27–31% lost |
-| Cut-in + lead hard braking (E3.3.1) | range and range rate 20–50 m, TTC 1–4 s | radar + camera | straight/normal curve, daytime | **mono insufficient (measured); not started** |
+| Cut-in + lead hard braking (E3.3.1) | range and range rate 20–50 m, TTC 1–4 s | radar + camera | straight/normal curve, daytime | radar fusion prototype landed; cut-in behaviour not started |
 | Pedestrian crossing (E3.3.2) | class + range 10–30 m in clutter | learned detector + radar or stereo | crosswalk scene, daylight | not started; current class cues do not apply |
 | Unprotected lane change | 360° coverage, relative speed | radar/camera set, side/rear | traffic present | out of scope; E3.2 explicitly assumes empty |
 
@@ -117,22 +119,27 @@ tool is the referee; truth is evaluation-only.
 | Latency | server p95 | ≤ 10 ms realtime |
 | Regression | golden replay fields | 0.000000 |
 
-Current measured values against this table are in
-[perception_audit.md](perception_audit.md): the follow range at 10–12 m meets
-the range target in run A (0.35 m) but not in run B (1.15 m); beyond 18 m the
-target is missed by 4–6×; rate and TTC are not measurable at all.
+Current measured values are in [perception_audit.md](perception_audit.md).
+Mono: 10–12 m at 0.37 m (A) / 1.13 m (B); beyond 18 m the range target is
+missed by 4–6×; rate and TTC are not measurable (TTC p95 7–25 s). Radar
+fusion: range MAE 0.15 m flat over 12–28 m, rate RMSE 0.31–0.34 m/s, consumed
+gap MAE 0.48 m. TTC 4–10 s error is 0.43/1.21 s and 0.38/1.35 s; the 1–4 s
+AEB band is not exercised by the current scenario. Coverage is 505/599 frames
+on the tight curve, so availability is the open item, not range.
 
 ## 6. Sensor roadmap and triggers
 
 The order is driven by the measured error, not by fashion.
 
-1. **Radar + camera (next).** 77 GHz radar supplies range and range rate in
-   the 10–80 m band where the camera cannot, and is the standard way to meet
-   the rate/TTC budget (to be validated against section 5 before any claim).
-   The camera keeps lane geometry, class and lateral position. Fuse in BEV,
-   associate on range, keep `sources` in the contract. In Webots this is a
-   `Radar` node plus the same pipeline. This is the enabling change for E3.3.1
-   cut-in and hard braking.
+1. **Radar + camera (prototype landed 2026-11-27).** 77 GHz radar supplies
+   range and range rate in the 10–80 m band where the camera cannot; the
+   camera keeps lane geometry, class and lateral position. The fusion
+   skeleton, measured conventions and results are in
+   [radar_fusion.md](radar_fusion.md). It meets the range target; the 1–4 s
+   TTC band is not exercised yet. The lost policy was revised (2026-11-27) to
+   hold on the last measured closing speed rather than the ego-x gap, with the
+   follower preferring sensor-backed tracks; coverage (single forward radar,
+   ±45.8°) remains before E3.3.1 cut-in can be claimed.
 2. **Coverage sensors (cut-in / lane change).** Side and rear coverage, or a
    wider forward FOV. The audit's FOV finding (same-lane lead at 18 m of arc
    is outside 68.8°) is the trigger: a 20–50 m function cannot be built on a
@@ -154,7 +161,12 @@ demo:
 - calibration identity and extrinsic validity, with a `calibration_invalid`
   health state;
 - pitch/roll compensation from an IMU, so the ground-plane assumption is
-  monitored rather than assumed;
+  monitored rather than assumed. Partial step (2026-11-27): the trace now
+  logs `roll`, `pitch` and the raw `gyro`, and the ego `VisionCar.proto`
+  suspension was stiffened/damped and its CoM lowered to roughly halve
+  IMU-measured body pitch during follow (a forward camera on a pitching body
+  is a range-error source; see [perception_audit.md](perception_audit.md)).
+  Compensation is still *not* applied to the projection.
 - time synchronisation (capture timestamps on a common clock) and a skew check;
 - silent-failure detection per sensor (timeout, frozen image, plausible-but-
   wrong range), not just an exception;

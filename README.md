@@ -1,20 +1,23 @@
 # Webots 视觉自动驾驶 Demo
 
-基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）、**E1/E2**（Webots traffic 道路表面、路缘、交通标志与停车区）、**E3.0**（同向双车道 + 中心虚线 + 按车道评测）、**E3.1**（静态交通锥/车辆检测与跟停，AEB 纵向子集演示）、**E3.2**（空场景借道绕行）、**E3.3.0**（动态前车跟踪与跟随）均已完成。
+基于 Webots + 阿克曼车辆的视觉自动驾驶 demo。**M0**（client/server 骨架与 TCP 直通）、**M1**（封闭环道 + 传统 CV 车道检测 + Pure Pursuit）、**M2**（回放回归 + 弯道冷启动 + 8 m/s 评测 + 故障注入）、**E1/E2**（Webots traffic 道路表面、路缘、交通标志与停车区）、**E3.0**（同向双车道 + 中心虚线 + 按车道评测）、**E3.1**（静态交通锥/车辆检测与跟停，AEB 纵向子集演示）、**E3.2**（空场景借道绕行）、**E3.3.0**（动态前车跟踪与跟随）、**雷达+相机融合原型**（2026-11-27）均已完成。
 
 ## 快速验证（Makefile）
 
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 93 个单测
+make check        # py_compile + 125 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
 make smoke-avoid  # 空场景借道：静态车挡道、左车道空，检查绕行/回原车道
 make smoke-follow # 动态前车：检查跟踪、减速、停车和再起步
+make smoke-radar  # RADAR=1 的跟车 smoke，要求雷达帧与融合帧
 make regression   # 连续采集 400 帧并做回放黄金值对比
 make regression-avoid # 400 帧避障录制 + 回放
 make regression-follow # 400 帧动态跟车录制 + 回放
+make regression-radar  # RADAR=1 的录制 + 回放
+make perception-audit  # 单目/雷达对场景真值的离线审计
 make verify       # check + regression
 make demo         # 一条命令启动 server + Webots GUI（SPEED=5）
 ```
@@ -33,6 +36,7 @@ make gen-avoid          # 生成空场景借道世界
 make demo-avoid         # 空场景借道 Webots GUI demo（server 自动加 --avoid）
 make gen-follow         # 生成动态前车世界
 make demo-follow        # 动态前车 Webots GUI demo（server 自动加 --follow）
+make demo-radar         # 雷达融合跟车 Webots GUI demo（--follow --radar）
 make clean-artifacts    # 删除 server/artifacts（会删掉运行证据）
 ```
 
@@ -74,14 +78,16 @@ server/
   src/teleop.py
   src/logger.py
   tools/replay.py                 # 回放回归
-  tools/perception_audit.py       # 单目测距/测速离线审计（真值仅评估）
-  tests/                          # 93 个单测
-Makefile                          # check/smoke/regression/demo/perception-audit
+  tools/perception_audit.py       # 单目/雷达测距、测速、TTC 离线审计
+  src/perception/radar.py         # 雷达+相机融合原型
+  tests/                          # 125 个单测
+Makefile                          # check/smoke/regression/demo/radar/perception-audit
 docs/
   design.md                       # 方案设计与落地记录
   e3_obstacle_avoidance.md        # E3 双车道/障碍物设计
   perception.md                   # 感知契约、能力矩阵与传感器选型（草案）
-  perception_audit.md             # 单目距离/距离率/TTC 实测报告
+  perception_audit.md             # 单目/雷达距离、距离率、TTC 实测报告
+  radar_fusion.md                 # 雷达融合设计、约定与实测结果
   prototypes/camera_smoke/        # 最小相机冒烟工程
 reports/perception/               # 审计输出（本地生成，不入库）
 ```
@@ -346,6 +352,8 @@ E3.3.0 在静态障碍物基线上加入**单目动态前车**：前车在 ego l
 
 - [server/src/perception/tracking.py](server/src/perception/tracking.py)：按 kind + 前向/横向门限关联检测，输出 track id、短时中值距离和 0.8 s 滚动距离变化率；距离变化率只用于诊断，不作为控制前馈。
 - [server/src/following.py](server/src/following.py)：`desired = 10 m + 1.5 s × v_ego`，目标速度 `0.6 × (gap - desired)`；间距不足时锁存 `hold`，目标速度回到 2.0 m/s 以上才解除，避免检测抖动导致反复停车。
+- 速度目标平滑 + 前馈：发布给管线的速度上限做 EMA（`cap_filter_tau_s=0.4`）+ 加速度限幅（`cap_accel_mps2=1.2`）；雷达/融合前车（`sigma_rate` 可信）改用带前馈的 ACC 律 `v_pub = v_lead + 0.6·(gap − desired)`（`v_lead = v + range_rate`，`acc_feedforward` 默认开），把 ego 车速移出代数式、只留间距积分，从源头消掉约 1 Hz 前后窜动。单目无可信测速仍用间距律；间距律、hold/resume 与停车立即生效不改；`hold` 时平滑归零、再起步是缓坡。
+- 相机画面点头修复：相机刚性装在车身上，车身**俯仰**会带得画面上下晃。用 IMU（trace 已记 `roll/pitch/gyro`）实测 follow 高频俯仰约为纯车道保持的 1.5 倍；跟停时 `brake=1` 会带来约 0.7° 俯仰（1°≈8 px）。修复在物理层：`VisionCar.proto` 悬挂弹簧 100000→140000 N/m、阻尼 4000→9000，质心 z 0.55→0.42。实测同段 5 m/s 雷达跟车俯仰 std 0.40→0.20°、>1 Hz 分量 0.18→0.086°，最小间距 11.67 m、0 越界不变。没有把急停改成缓坡：降低 `cap_accel_mps2` 会让最小间距掉到 9 m，是用安全换舒适。
 - [client/controllers/lead_car/lead_car.py](client/controllers/lead_car/lead_car.py)：场景前车按 `track.json` 的车道中心运动，速度曲线为 0–10 s 4 m/s、13 s 停车、18–22 s 加速、之后 3.5 m/s；前车真值不进入 ego 控制。
 - 默认关闭，`--follow` 显式启用；`--avoid` 与 `--follow` 互斥。E3.1/E3.2 的行为不变。
 - 目标丢失：最后距离 >15 m 时低速（3 m/s）搜索；近距离或已经停车时保持 `hold`，不继续盲目前进。
@@ -377,21 +385,48 @@ make regression-follow
 - 审计工具 `server/tools/perception_audit.py`（`make perception-audit`，或 `AUDIT_RUN=... make perception-audit`）只把场景真值用于离线评估，输出逐帧 CSV、summary JSON 和图，证据在 `reports/perception/`。
 - 两条独立数据：5 m/s 黄金回放的 400 帧（真值 11.0–24.0 m）和新的 3 m/s 录制 600 帧（11.9–28.3 m）。3 m/s 那组把间距拉到 28 m，覆盖了更远的距离和弯道盲区。
 
-结果摘要（误差对前车后表面）：
+结果摘要（误差对前车后表面的 x 方向间距）：
 
-| 真值距离 | 单目距离 MAE | p95 |
+| 真值间距 | 单目距离 MAE | p95 |
 | --- | --- | --- |
-| 10–12 m | 0.35–1.15 m | 0.7–2.7 m |
-| 16–18 m | 1.75–2.27 m | 3.4–5.4 m |
+| 10–12 m | 0.37–1.13 m | 0.7–2.6 m |
+| 16–18 m | 1.58–2.27 m | 5.3–5.4 m |
 | 20–24 m | 2.3–2.9 m | 3.1–6.4 m |
-| 26–28 m | 2.9–3.4 m | 3.4–3.9 m |
+| 26–28 m | 3.4 m | 3.9 m |
 
-距离变化率不可用：原始逐帧差分 RMSE 12–19 m/s，跟踪输出在真实接近时只有 24–44% 的帧符号正确，仅 3–4% 的接近帧能给出 TTC 估计。另有两个结构性问题：
+距离变化率不可用：原始逐帧差分 RMSE 9–12 m/s，跟踪输出在真实接近时 RMSE 1.5–2.5 m/s、12–15% 符号相反，只有 4–56% 的接近帧能给出 TTC 估计（p95 误差 7–25 s）。另有两个结构性问题：
 
-- 4 m 关联门限小于远距逐帧跳变，同一前车会裂成多条轨迹（15–55% 的帧存在多余轨迹，27–31% 的帧处于 `lost`）。
-- 15 m 半径弯道上，前车超过约 18 m 弧长就离开 69° 水平视场（600 帧里 122 帧无检测，全部在视场外；视场内 0 丢帧）。丢失后 follower 以 3 m/s 盲目前行。
+- 4 m 关联门限小于远距逐帧跳变，同一前车会裂成多条轨迹（11–55% 的帧存在多余轨迹，干净单目跑 27–31% 的帧处于 `lost`）。
+- 15 m 半径弯道上，前车超过约 18 m 弧长（方位约 34°）就离开 68.8° 水平视场（600 帧里 122 帧无检测，全部在视场外；视场内 0 丢帧）。丢失后 follower 以 3 m/s 盲目前行。
 
-结论：单目只在约 12–16 m 内可用，E3.3.0 成立是因为把间距压在 10–12 m 并配合 hold/丢失降速；它不支撑加塞/急刹所需的 20–50 m 距离与 TTC。感知契约、能力矩阵和验收指标见 [docs/perception.md](docs/perception.md)，完整数据见 [docs/perception_audit.md](docs/perception_audit.md)。E3.3.1 之前先引入雷达提供距离/距离率，相机保留横向与类别。
+结论：单目只在约 12–16 m 内可用，E3.3.0 成立是因为把间距压在 10–12 m 并配合 hold/丢失降速；它不支撑加塞/急刹所需的 20–50 m 距离与 TTC。感知契约、能力矩阵和验收指标见 [docs/perception.md](docs/perception.md)，完整数据见 [docs/perception_audit.md](docs/perception_audit.md)。
+
+## 雷达 + 相机融合原型（2026-11-27）
+
+车辆增加 77 GHz `Radar`（±45.8°、1–80 m、带噪声），client 每帧上传 `radar.targets`，trace 记录 `radar_raw`，回放可逐位复现。`--radar` 启用融合（未指定 `--follow`/`--avoid` 时隐含 `--follow`）；单目默认路径不变。雷达给纵向距离/距离率，相机保留类别与横向；未匹配的在车道内目标成为 radar-only track（加塞雏形），距离率用 EMA(α=0.3) 平滑。设计、约定和完整数据见 [docs/radar_fusion.md](docs/radar_fusion.md)。
+
+同一段 5 m/s 600 帧的对比：
+
+| | 单目 | 雷达融合 |
+| --- | --- | --- |
+| 距离 MAE（12–28 m） | 1.39 m，随距离增长 | **0.15 m**，基本平坦 |
+| 距离 p95 | 3.1 m | **0.59 m** |
+| 距离率 RMSE（接近时） | 1.5–2.5 m/s（单目跑） | **0.31 m/s** |
+| 距离率符号翻转 | 12–15% | **2.3%** |
+| 被消费的间距误差 MAE | 2.62 m（单目跑） | **0.48 m** |
+| 覆盖 | 478/599 帧 | 505/599 帧 |
+
+3 m/s 段距离率 RMSE 0.34 m/s、符号翻转 1.9%；TTC 4–10 s 误差 5 m/s 段 0.43 s MAE / 1.21 s p95，3 m/s 段 0.38 s / 1.35 s。**1–4 s 的 AEB 区间当前场景没有样本**，要等 E3.3.1 的急刹场景才能验收 0.2 s 目标。
+
+另有四条让闭环成立的规则：雷达有目标时，未被雷达确认的单目 car 轨迹会被丢弃（锥桶保留，雷达零目标时回退单目）；雷达给的是几何间距，比旧单目视距大约 1.3 m，因此雷达模式下把 hold 带宽从 1 m 放宽到 2.5 m，而不是把雷达偏置回旧参考；选择前车时同一位置优先 fusion/radar 而非纯 mono（更近的不同障碍物不会被跳过）；**丢失策略用最后测得的接近速度而非只看 ego-x 间距**——可信距离率（带 `sigma_rate`，即雷达/融合）显示仍在接近或间距进入 9 m 停车带才停车，正在远离则低速搜索（单目距离率噪声大不可信，退回旧的 15 m 间距规则）。
+
+验证：`make smoke-radar` 通过（hold 1 / resume 1、最小间距约 11.7 m、0 越界；smoke 用 `--max-sim-seconds` 固定 26 s 仿真窗口）；`make regression-radar` 新录制 400 帧回放 `steer/speed/confidence/e/psi/kappa` 全部 0.000000。
+
+丢失策略实测（3 m/s、30 s 窗口，雷达覆盖到约 24 m 弧长后丢前车）：停车帧 148 → 25，圈数 0.228 → 0.305，最小间距 12.38 m、0 越界、hold 1 / resume 1。前车在弯道远离时 ego 不再原地停住。
+
+多圈鲁棒性（2026-11-27）：开环脚本前车在闭环会永远绕行，旧的“丢失即固定 3 m/s 搜索”比前车（3.5–4 m/s）慢，自车逐圈落后→停住→被前车套圈穿过（240 s 3 圈：off_lane 0→58→1004，最小间距 2.81 m）。修复（雷达可信路径，单目不变）：丢失且远离时按最后测得车速巡航（`lost_search_at_lead_speed`）保持车距；“接近才停”只在 `lost_hold_max_gap_m=28 m` 包络内成立，超出即视为幻影接近改搜索；条件解除释放陈旧 hold。240 s 复测：3.45 圈、每帧都有前车、0 越界、hold 2 / resume 2、最小间距 11.6–12.6 m，不再停车/被套圈。（若自车因其它原因长停，开环前车仍可能更久后套圈——场景固有。）
+
+限制：单前向雷达在 15 m 半径弯道约 24 m 弧长后仍会丢失前车，覆盖传感器仍是前置条件；1–4 s TTC 区间与切进行为尚未实现。E3.3.1 应在雷达路径上实现，并把覆盖传感器、1–4 s TTC 场景和切进行为作为前置条件。
 
 ## 测试
 
@@ -399,12 +434,15 @@ make regression-follow
 python3 -m unittest discover -s server/tests -v
 ```
 
-93 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停、空场景借道/回原车道/目标车道丢失、动态目标关联/距离变化率/保距停车与再起步、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
+125 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停、空场景借道/回原车道/目标车道丢失、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
 
 ## 已知事项
 
 - 速度单位：协议、server、算法统一 **m/s**；Webots `vehicle.Driver` 的 `setCruisingSpeed/getCurrentSpeed` 使用 **km/h**，client 在边界换算（`units.py`，已有单测）。
 - 相机安装在车头（`translation 3.2 0 0.9`，离地 1.3 m），俯仰 `rotation 0 1 0 0.20`；server 相机模型参数在 `config.json` 的 `camera` 段。
+- 雷达安装在车头 `(3.2, 0, 0.5)`，水平 ±45.8°、1–80 m。Webots 雷达量的是目标**包围盒中心**、方位角正=右、速度正=远离；换算常量在 `config.json` 的 `radar` 段（`target_center_offset_m=1.35`、`target_overhang_m=0.35`、`range_bias_m=0.08`、`lateral_sign=-1`），换车或换几何后必须用审计工具重新标定。
+- Webots 雷达对脚本前车的原始速度噪声 sd≈0.66 m/s（配置值是 0.05，但遥移动演员会引入抖动），融合用 EMA(α=0.3) 后实测 0.2–0.5 m/s；真实多普勒雷达不需要这么大滤波。
+- `--radar` 只影响跟车分支，E3.1 静态障碍逻辑不变；雷达设备始终采样，因此新录制的 trace 都带 `radar_raw` 和融合 debug。5 m/s `make smoke-radar` 是当前验收基线；3 m/s 弯道尾段的“原地久停”已由丢失策略（按接近速度判断）修正，剩下的是覆盖盲区。
 - 弯道内侧边线可能移出相机视野，单边推断使用 `line_bias=0.17 m` 标定；后轴偏移只用于诊断，不用于在线门控（短弧曲率噪声大）。
 - M2 单车道 8 m/s 下 p95 横向误差 0.41 m；E3.0 双车道 p95 0.444 m、最大 0.528 m，仍低于 0.8 m 的 3.5 m 车道越界阈值。原定 0.3 m 目标尚未达到；提高转向增益到 1.08 会失稳，不建议直接调高。
 - `freeze` 依赖图像 hash 检测；图像持续不变 0.5 s 会锁存停车，直到画面恢复变化。

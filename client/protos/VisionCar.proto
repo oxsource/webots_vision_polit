@@ -33,6 +33,13 @@ PROTO VisionCar [
     time0To100 8
     maxVelocity 30
     brakeCoefficient 700
+    # Stiffen / damp the suspension so the body pitches less under the
+    # accel/decel of lead-following (the camera is body-mounted, so pitch shows
+    # up as camera bob). Paired with a lower centre of mass below.
+    suspensionFrontSpringConstant 140000
+    suspensionFrontDampingConstant 9000
+    suspensionRearSpringConstant 140000
+    suspensionRearDampingConstant 9000
     extensionSlot [
       Pose {
         translation 1.35 0 0.55
@@ -63,6 +70,28 @@ PROTO VisionCar [
             fieldOfView 1.2
             near 0.1
             far 120
+          }
+        ]
+      }
+      # Front 77 GHz radar prototype. Range/rate noise is set to plausible
+      # automotive values (1 sigma) so the fusion is not validated against a
+      # noiseless sensor. Field of view is the sensor limit, not the fusion.
+      Pose {
+        translation 3.2 0 0.5
+        children [
+          Radar {
+            name "radar"
+            minRange 1.0
+            maxRange 80.0
+            horizontalFieldOfView 1.6
+            verticalFieldOfView 0.2
+            rangeNoise 0.08
+            speedNoise 0.05
+            angularNoise 0.004
+            frequency 77.0
+            transmittedPower 20.0
+            minDetectableSignal -100.0
+            occlusion TRUE
           }
         ]
       }
@@ -99,7 +128,7 @@ PROTO VisionCar [
     physics Physics {
       density -1
       mass 900
-      centerOfMass [ 1.35 0 0.55 ]
+      centerOfMass [ 1.35 0 0.42 ]
     }
   }
 }

@@ -154,6 +154,16 @@ def bin_label(value: float, width: float = 2.0) -> str:
     return f"{low:.0f}-{low + width:.0f}"
 
 
+def error_by_range(rows: list[dict], error_key: str) -> dict:
+    bins: dict[str, list[float]] = {}
+    for row in rows:
+        value = row.get(error_key)
+        if value is None:
+            continue
+        bins.setdefault(bin_label(row["true_face_m"]), []).append(value)
+    return {label: describe(values) for label, values in sorted(bins.items())}
+
+
 # --------------------------------------------------------------------------
 # sensitivity of the ground-row unprojection
 # --------------------------------------------------------------------------
@@ -199,8 +209,13 @@ def audit(run_dir: Path, scenario_path: Path, limit: int | None,
     seqs = recorded_seqs(run_dir)
     if limit:
         seqs = seqs[:limit]
-    camera = CameraModel.from_config(
-        json.loads((ROOT / "server" / "config.json").read_text()).get("camera"))
+    server_config = json.loads((ROOT / "server" / "config.json").read_text())
+    camera = CameraModel.from_config(server_config.get("camera"))
+    radar_cfg = server_config.get("radar") or {}
+    radar_mount = float(radar_cfg.get("mount_x", 3.2))
+    radar_center = float(radar_cfg.get("target_center_offset_m", 1.35))
+    radar_overhang = float(radar_cfg.get("target_overhang_m", 0.35))
+    radar_bias = float(radar_cfg.get("range_bias_m", 0.08))
 
     rows: list[dict] = []
     for seq in seqs:
@@ -210,12 +225,20 @@ def audit(run_dir: Path, scenario_path: Path, limit: int | None,
         now = float(record["sim_time"])
         gps = record.get("gps") or [0.0, 0.0, 0.0]
         ego_x, ego_y = float(gps[0]), float(gps[1])
-        ego_yaw = float(gps[2]) if len(gps) > 2 else 0.0
+        # The client sends the GPS position as [x, y, z]; the heading comes from
+        # the inertial unit in the separate ``yaw`` field.
+        ego_yaw = float(record.get("yaw") or 0.0)
         lead_s = lead_arc(actor["profile"], actor["speed"], actor["s0"],
                           track.length, now)
-        lead_x, lead_y, _, _ = track.lane_pose(lead_s, actor["lane"])
+        lead_x, lead_y, lead_yaw, _ = track.lane_pose(lead_s, actor["lane"])
         true_range = math.hypot(lead_x - ego_x, lead_y - ego_y)
-        true_face = true_range - rear_overhang
+        # The detectors and the follower consume the target's rear-face x in
+        # the ego frame, not the Euclidean line of sight. On the 15 m-radius
+        # curves the two differ by metres, so truth must be the same quantity.
+        face_x = lead_x - rear_overhang * math.cos(lead_yaw)
+        face_y = lead_y - rear_overhang * math.sin(lead_yaw)
+        fdx, fdy = face_x - ego_x, face_y - ego_y
+        true_face = fdx * math.cos(ego_yaw) + fdy * math.sin(ego_yaw)
 
         # Lead bearing in the ego frame, using the same camera model the
         # detector uses. This separates "segmentation dropped it" from "the
@@ -247,6 +270,37 @@ def audit(run_dir: Path, scenario_path: Path, limit: int | None,
         nearest = min(tracks,
                       key=lambda item: abs(item["forward"] - true_face),
                       default=None)
+
+        # Raw radar targets, converted with the production constants, and the
+        # best fused/radar track. The audit measures the sensor and the fused
+        # output separately so a fusion regression is visible.
+        radar_targets = []
+        raw_radar = record.get("radar_raw") or {}
+        raw_items = raw_radar.get("targets") if isinstance(raw_radar, dict) else None
+        if isinstance(raw_items, list):
+            for item in raw_items:
+                if not isinstance(item, (list, tuple)) or len(item) < 3:
+                    continue
+                try:
+                    distance = float(item[0])
+                    speed = float(item[1])
+                    azimuth = float(item[2])
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(distance) and math.isfinite(speed)
+                        and math.isfinite(azimuth)) or distance <= 0.0:
+                    continue
+                forward = (radar_mount + (distance + radar_bias)
+                           * math.cos(azimuth) - radar_center - radar_overhang)
+                radar_targets.append((forward, speed, azimuth, distance))
+        radar_best = min(radar_targets,
+                         key=lambda item: abs(item[0] - true_face),
+                         default=None)
+        fused_candidates = [item for item in tracks
+                            if item.get("source") in ("fusion", "radar")]
+        fused_best = min(fused_candidates,
+                         key=lambda item: abs(item["forward"] - true_face),
+                         default=None)
 
         box = detection.get("bbox") if detection else None
         row = (int(box[1]) + int(box[3]) - 1) if box else None
@@ -290,6 +344,18 @@ def audit(run_dir: Path, scenario_path: Path, limit: int | None,
             "sel_missed_s": selected["missed_s"] if selected else None,
             "gap_cmd_m": selection.get("gap"),
             "state": selection.get("state"),
+            "radar_targets": len(radar_targets),
+            "radar_distance_m": radar_best[3] if radar_best else None,
+            "radar_forward_m": radar_best[0] if radar_best else None,
+            "radar_error_m": ((radar_best[0] - true_face)
+                              if radar_best else None),
+            "radar_rate": radar_best[1] if radar_best else None,
+            "fused_forward_m": fused_best["forward"] if fused_best else None,
+            "fused_error_m": ((fused_best["forward"] - true_face)
+                              if fused_best else None),
+            "fused_rate": (fused_best["range_rate"] if fused_best else None),
+            "fused_source": (fused_best.get("source") if fused_best else None),
+            "leader_source": (selected.get("source") if selected else None),
         })
 
     # Truth range rate from a 0.2 s central difference over the reconstructed
@@ -298,8 +364,9 @@ def audit(run_dir: Path, scenario_path: Path, limit: int | None,
         first = rows[max(0, index - 2)]
         last = rows[min(len(rows) - 1, index + 2)]
         span = last["sim_time"] - first["sim_time"]
+        # Positive = opening, the same convention as the tracker and the radar.
         row["true_range_rate"] = (
-            (first["true_face_m"] - last["true_face_m"]) / span
+            (last["true_face_m"] - first["true_face_m"]) / span
             if span > 1e-6 else 0.0)
 
     # Raw per-frame range derivative of the matched detection, independent of
@@ -314,6 +381,14 @@ def audit(run_dir: Path, scenario_path: Path, limit: int | None,
             row["raw_range_rate"] = (raw_first - raw_last) / span
         else:
             row["raw_range_rate"] = None
+
+    for row in rows:
+        for rate_key, error_key, truth_key in (
+                ("radar_rate", "radar_rate_error", "true_range_rate"),
+                ("fused_rate", "fused_rate_error", "true_range_rate")):
+            value = row[rate_key]
+            row[error_key] = (value - row[truth_key]
+                              if value is not None else None)
 
     for row in rows:
         rate = row["sel_range_rate"]
@@ -341,6 +416,70 @@ def build_summary(run_dir: Path, scenario_path: Path, actor: dict,
             row["det_error_m"])
     detection_by_range = {label: describe(values)
                           for label, values in sorted(by_bin.items())}
+
+    radar_rows = [row for row in rows
+                  if row.get("radar_forward_m") is not None]
+    fused_rows = [row for row in rows
+                  if row.get("fused_forward_m") is not None]
+    radar_closing = [row for row in radar_rows
+                     if row.get("radar_rate_error") is not None
+                     and row["true_range_rate"] < -0.3]
+    fused_closing = [row for row in fused_rows
+                     if row.get("fused_rate_error") is not None
+                     and row["true_range_rate"] < -0.3]
+    fused_sources: dict[str, int] = {}
+    leader_sources: dict[str, int] = {}
+    for row in rows:
+        for key, bucket in (("fused_source", fused_sources),
+                            ("leader_source", leader_sources)):
+            value = row.get(key)
+            if value:
+                bucket[value] = bucket.get(value, 0) + 1
+    ttc_fused = []
+    for row in fused_rows:
+        rate = row.get("fused_rate")
+        if (rate is None or rate >= -0.5
+                or row["true_range_rate"] >= -0.3
+                or row["fused_forward_m"] <= 0.0):
+            continue
+        truth = row["true_face_m"] / (-row["true_range_rate"])
+        if truth > 10.0:
+            continue
+        ttc_fused.append((truth, row["fused_forward_m"] / (-rate)))
+    ttc_fused_errors = [estimate - truth for truth, estimate in ttc_fused]
+    ttc_bands: dict[str, list[float]] = {"1-2": [], "2-4": [], "4-10": []}
+    for truth, estimate in ttc_fused:
+        label = "1-2" if truth < 2.0 else ("2-4" if truth < 4.0 else "4-10")
+        ttc_bands[label].append(estimate - truth)
+    radar_summary = {
+        "available": bool(radar_rows or fused_rows),
+        "frames_with_targets": len(radar_rows),
+        "coverage_fraction": round(len(radar_rows) / max(1, len(rows)), 3),
+        "range": describe([row["radar_error_m"] for row in radar_rows]),
+        "range_by_true_range": error_by_range(radar_rows, "radar_error_m"),
+        "raw_rate_closing": describe(
+            [row["radar_rate_error"] for row in radar_closing]),
+        "raw_rate_sign_flip": round(
+            sum(1 for row in radar_closing if row["radar_rate"] > 0.3)
+            / max(1, len(radar_closing)), 3),
+        "fused_frames": len(fused_rows),
+        "fused_coverage_fraction": round(
+            len(fused_rows) / max(1, len(rows)), 3),
+        "fused_range": describe(
+            [row["fused_error_m"] for row in fused_rows]),
+        "fused_range_by_true_range": error_by_range(
+            fused_rows, "fused_error_m"),
+        "fused_rate_closing": describe(
+            [row["fused_rate_error"] for row in fused_closing]),
+        "fused_rate_sign_flip": round(
+            sum(1 for row in fused_closing if row["fused_rate"] > 0.3)
+            / max(1, len(fused_closing)), 3),
+        "fused_ttc_error": describe(ttc_fused_errors),
+        "fused_ttc_by_band": {label: describe(values)
+                              for label, values in ttc_bands.items()},
+        "fused_sources": fused_sources,
+        "leader_sources": leader_sources,
+    }
 
     consumed = [row["gap_cmd_m"] - row["true_face_m"] for row in rows
                 if row["gap_cmd_m"] is not None]
@@ -406,6 +545,12 @@ def build_summary(run_dir: Path, scenario_path: Path, actor: dict,
             "median": round(stats.median(ranges), 3),
             "max": round(max(ranges), 3),
         },
+        "truth_gap_m": {
+            "min": round(min(row["true_face_m"] for row in rows), 3),
+            "median": round(stats.median(
+                [row["true_face_m"] for row in rows]), 3),
+            "max": round(max(row["true_face_m"] for row in rows), 3),
+        },
         "detection": {
             "matched_frames": len(matched),
             "dropped_frames": len(rows) - len(matched),
@@ -417,9 +562,13 @@ def build_summary(run_dir: Path, scenario_path: Path, actor: dict,
             "by_true_range": detection_by_range,
             "hold_stability": describe(hold),
         },
+        "radar": radar_summary,
         "range_definition": {
-            "line_of_sight_minus_along_path": describe(
-                [row["true_range_m"] - row["along_path_gap_m"] for row in rows]),
+            # Only meaningful while the lead is on the same path section; a
+            # stopped ego and a lead half a lap away produce nonsense.
+            "forward_minus_along_path_0_45m": describe(
+                [row["true_face_m"] - row["along_path_gap_m"] for row in rows
+                 if 0.0 < row["along_path_gap_m"] < 45.0]),
         },
         "consumed_gap": describe(consumed),
         "consumed_gap_vs_along_path": describe(consumed_along),
@@ -607,6 +756,10 @@ def main() -> None:
     columns = [
         "seq", "sim_time", "ego_s", "ego_v", "lead_s",
         "true_range_m", "true_face_m", "true_range_rate", "raw_range_rate",
+        "radar_targets", "radar_distance_m", "radar_forward_m",
+        "radar_error_m", "radar_rate", "radar_rate_error",
+        "fused_forward_m", "fused_error_m", "fused_rate", "fused_rate_error",
+        "fused_source", "leader_source",
         "along_path_gap_m", "truth_fwd_m", "truth_lat_m",
         "truth_u", "truth_v", "truth_out_of_fov",
         "det_forward_m", "det_error_m", "det_lateral_m", "det_conf",
@@ -645,8 +798,8 @@ def main() -> None:
           f"{detection['dropped_frames']} dropped "
           f"({detection['dropped_in_fov']} in FOV, "
           f"{detection['dropped_out_of_fov']} outside FOV)")
-    los = summary["range_definition"]["line_of_sight_minus_along_path"]
-    print(f"  line-of-sight minus along-path gap: bias={los.get('bias')} "
+    los = summary["range_definition"]["forward_minus_along_path_0_45m"]
+    print(f"  forward (x) minus along-path gap: bias={los.get('bias')} "
           f"p95={los.get('p95_abs')} max={los.get('max_abs')}")
     rate = summary["range_rate"]
     print(f"  range_rate: closing={rate['closing_frames']} "
@@ -659,6 +812,17 @@ def main() -> None:
     print(f"  ttc: n={ttc['frames']} truth_med={ttc['truth_median_s']} "
           f"est_med={ttc['estimated_median_s']} "
           f"err_p95={ttc['error'].get('p95_abs')}")
+    radar = summary["radar"]
+    if radar["available"]:
+        print(f"  radar: targets={radar['frames_with_targets']} "
+              f"range_bias={radar['range'].get('bias')} "
+              f"MAE={radar['range'].get('mae')} "
+              f"fused={radar['fused_frames']} "
+              f"fused_MAE={radar['fused_range'].get('mae')} "
+              f"fused_rate_RMSE={radar['fused_rate_closing'].get('rmse')} "
+              f"ttc_p95={radar['fused_ttc_error'].get('p95_abs')}")
+        print(f"  radar sources: fused={radar['fused_sources']} "
+              f"leader={radar['leader_sources']}")
     tracking = summary["tracking"]
     print(f"  tracking: {tracking['tracks_per_frame_mean']} tracks/frame, "
           f"{tracking['frames_with_extra_tracks']} frames with extras, "

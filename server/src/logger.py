@@ -48,6 +48,12 @@ class RunLogger:
         self._follow_min_lead_speed: float | None = None
         self._follow_max_lead_speed: float | None = None
         self._follow_prev_state: str | None = None
+        self._radar_frames = 0
+        self._radar_targets = 0
+        self._radar_matched_frames = 0
+        self._radar_only_frames = 0
+        self._radar_ttc_min: float | None = None
+        self._radar_leader_sources: dict[str, int] = {}
         self._overlay_dir: Path | None = None
         self._frame_dir: Path | None = None
         self._saved_frames = 0
@@ -145,6 +151,24 @@ class RunLogger:
         if (control.mode == "stop"
                 and control.debug.get("reason") in ("lead_stop", "leader_lost")):
             self._follow_stop_frames += 1
+        radar = control.debug.get("radar") or {}
+        if radar:
+            self._radar_frames += 1
+            self._radar_targets += int(radar.get("targets") or 0)
+            if int(radar.get("matched") or 0) > 0:
+                self._radar_matched_frames += 1
+            if int(radar.get("radar_only") or 0) > 0:
+                self._radar_only_frames += 1
+            ttc = radar.get("ttc_s")
+            if ttc is not None:
+                value = float(ttc)
+                if self._radar_ttc_min is None or value < self._radar_ttc_min:
+                    self._radar_ttc_min = value
+            source = radar.get("leader_source")
+            if source:
+                key = str(source)
+                self._radar_leader_sources[key] = (
+                    self._radar_leader_sources.get(key, 0) + 1)
         self._frames += 1
         record = {
             "seq": seq,
@@ -153,9 +177,13 @@ class RunLogger:
             "client_steer": header.get("steer"),
             "steer_measured": header.get("steer_measured"),
             "yaw": header.get("yaw"),
+            "roll": header.get("roll"),
+            "pitch": header.get("pitch"),
+            "gyro": header.get("gyro"),
             "yaw_rate": header.get("yaw_rate"),
             "gps": header.get("gps"),
             "jpeg_bytes": jpeg_bytes,
+            "radar_raw": header.get("radar"),
             "server_latency_ms": round(latency_ms, 3),
             "gt": gt,
             "fault": fault,
@@ -289,6 +317,15 @@ class RunLogger:
                 if self._follow_min_lead_speed is not None else None,
                 "lead_speed_max_mps": round(self._follow_max_lead_speed, 3)
                 if self._follow_max_lead_speed is not None else None,
+            },
+            "radar": {
+                "frames": self._radar_frames,
+                "targets_total": self._radar_targets,
+                "matched_frames": self._radar_matched_frames,
+                "radar_only_frames": self._radar_only_frames,
+                "ttc_min_s": round(self._radar_ttc_min, 3)
+                if self._radar_ttc_min is not None else None,
+                "leader_sources": self._radar_leader_sources,
             },
             "confidence_mean": round(float(confidences.mean()), 4) if confidences.size else None,
             "confidence_p05": round(float(np.percentile(confidences, 5)), 4)

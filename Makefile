@@ -25,6 +25,8 @@ AVOID_WORLD ?= client/worlds/track_obstacle_avoid.wbt
 AVOID_SCENARIO ?= track/scenarios/e32_static_avoid.json
 FOLLOW_WORLD ?= client/worlds/track_dynamic_lead.wbt
 FOLLOW_SCENARIO ?= track/scenarios/e33_dynamic_lead.json
+RADAR       ?=
+MAX_SIM     ?=
 HOST        ?= 127.0.0.1
 PORT        ?= 8765
 WEBOTS_PORT ?= 1371
@@ -53,14 +55,16 @@ AUDIT_OUT   ?=
 
 .PHONY: help deps compile test check gen-track gen-obstacle gen-avoid gen-follow \
         server server-manual fault record webots webots-fast demo demo-obstacle \
-        demo-avoid demo-follow smoke smoke-obstacle smoke-avoid smoke-follow \
-        regression regression-avoid regression-follow verify replay artifacts \
+        demo-avoid demo-follow demo-radar smoke smoke-obstacle smoke-avoid \
+        smoke-follow smoke-radar \
+        regression regression-avoid regression-follow regression-radar \
+        verify replay artifacts \
         perception-audit clean clean-artifacts
 
 help:
 	@echo "Webots vision autopilot"
 	@echo ""
-	@echo "  make check             py_compile + 93 unit tests"
+	@echo "  make check             py_compile + 112 unit tests"
 	@echo "  make smoke             headless server+Webots ~12 s, prints metrics"
 	@echo "  make smoke-obstacle    static cone/car scenario, checks obstacle stop"
 	@echo "  make smoke-avoid       static car + empty adjacent lane, checks lane-change avoidance"
@@ -71,6 +75,9 @@ help:
 	@echo "  make demo-obstacle     server + Webots GUI with static obstacles"
 	@echo "  make demo-avoid        server + Webots GUI with empty-scene avoidance"
 	@echo "  make demo-follow       server + Webots GUI with a dynamic lead car"
+	@echo "  make demo-radar        same, with radar+camera fusion (--radar)"
+	@echo "  make smoke-radar       RADAR=1 follow smoke (radar frames required)"
+	@echo "  make regression-radar  RADAR=1 record + golden replay with radar"
 	@echo "  make regression        record 400 frames + replay golden comparison"
 	@echo "  make regression-avoid  400-frame empty-scene avoidance replay"
 	@echo "  make regression-follow 400-frame dynamic lead-follow replay"
@@ -150,6 +157,9 @@ demo-avoid:
 
 demo-follow:
 	@$(MAKE) demo WORLD=$(FOLLOW_WORLD) SERVER_EXTRA=--follow
+
+demo-radar:
+	@$(MAKE) demo WORLD=$(FOLLOW_WORLD) SERVER_EXTRA="--follow --radar"
 
 demo:
 	@echo "server -> $(SERVER_LOG); Webots mode=$(MODE) speed=$(SPEED)"
@@ -238,7 +248,8 @@ smoke-follow:
 	@echo "== lead-follow smoke: server + Webots $(FOLLOW_SECONDS)s =="
 	@prev=$$(ls -dt server/artifacts/run_* 2>/dev/null | head -1); \
 	$(PYTHON) server/src/main.py --host $(HOST) --port $(PORT) --speed $(SPEED) \
-		--follow --no-frames > $(SERVER_LOG) 2>&1 & \
+		--follow $(if $(RADAR),--radar) --no-frames \
+		$(if $(MAX_SIM),--max-sim-seconds $(MAX_SIM)) > $(SERVER_LOG) 2>&1 & \
 	spid=$$!; trap 'kill $$spid 2>/dev/null' EXIT INT TERM; \
 	sleep 2; \
 	WEBOTS_HOME=$(WEBOTS_HOME) $(TIMEOUT) -k 5 $(FOLLOW_SECONDS) $(WEBOTS) \
@@ -250,15 +261,17 @@ smoke-follow:
 	echo "follow run: $$RUN"; \
 	$(PYTHON) -c "import json,sys; m=json.load(open('$$RUN/metrics.json')); \
 gt=m.get('ground_truth') or {}; obs=m.get('obstacles') or {}; fol=m.get('following') or {}; \
+rad=m.get('radar') or {}; want=$(if $(RADAR),1,0); \
 ok=m['frames']>100 and obs.get('frames',0)>0 and fol.get('leader_frames',0)>0 \
 and fol.get('frames',0)>0 and fol.get('holds',0)>0 and fol.get('stop_frames',0)>0 \
 and fol.get('resumes',0)>0 and (fol.get('min_gap_m') or 0)>8.0 \
 and (fol.get('lead_speed_max_mps') or 0)>2.0 and m['modes'].get('follow',0)>0 \
+and (not want or (rad.get('frames',0)>0 and rad.get('matched_frames',0)>0)) \
 and gt.get('off_lane_frames',0)==0 and gt.get('off_road_frames',0)==0 \
 and gt.get('laps',0)>0.05; \
-print('SMOKE-FOLLOW', 'PASS' if ok else 'FAIL', 'frames=%d leader=%d hold=%d stop=%d resume=%d gap=%.2f lead_v=%.2f laps=%.2f off_lane=%d' % \
+print('SMOKE-FOLLOW', 'PASS' if ok else 'FAIL', 'frames=%d leader=%d hold=%d stop=%d resume=%d gap=%.2f lead_v=%.2f laps=%.2f off_lane=%d radar=%d' % \
 (m['frames'], fol.get('leader_frames',0), fol.get('holds',0), fol.get('stop_frames',0), fol.get('resumes',0), \
-fol.get('min_gap_m') or 0.0, fol.get('lead_speed_max_mps') or 0.0, gt.get('laps',0.0), gt.get('off_lane_frames',0))); \
+fol.get('min_gap_m') or 0.0, fol.get('lead_speed_max_mps') or 0.0, gt.get('laps',0.0), gt.get('off_lane_frames',0), rad.get('frames',0))); \
 sys.exit(0 if ok else 1)"
 
 regression:
@@ -301,7 +314,7 @@ regression-follow:
 	@echo "== record $(RECORD_MAX) lead-follow frames + replay golden =="
 	@prev=$$(ls -dt server/artifacts/run_* 2>/dev/null | head -1); \
 	$(PYTHON) server/src/main.py --host $(HOST) --port $(PORT) --speed 5 \
-		--follow --record-all --record-max $(RECORD_MAX) --no-preview \
+		--follow $(if $(RADAR),--radar) --record-all --record-max $(RECORD_MAX) --no-preview \
 		> $(SERVER_LOG) 2>&1 & \
 	spid=$$!; trap 'kill $$spid 2>/dev/null' EXIT INT TERM; \
 	sleep 2; \
@@ -312,7 +325,13 @@ regression-follow:
 	RUN=$$(ls -dt server/artifacts/run_* 2>/dev/null | head -1); \
 	test -n "$$RUN" && test "$$RUN" != "$$prev" || { echo "regression-follow: no new run"; exit 1; }; \
 	echo "record run: $$RUN"; \
-	$(PYTHON) server/tools/replay.py --run $$RUN --follow
+	$(PYTHON) server/tools/replay.py --run $$RUN --follow $(if $(RADAR),--radar)
+
+smoke-radar:
+	@$(MAKE) smoke-follow RADAR=1 MAX_SIM=26
+
+regression-radar:
+	@$(MAKE) regression-follow RADAR=1
 
 verify: check regression
 	@echo "verify: OK"

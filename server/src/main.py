@@ -29,6 +29,7 @@ from pipeline import Control, Pipeline
 from protocol import (CONTROL, ERROR, FRAME, HELLO, HELLO_ACK, VERSION,
                       ProtocolError, recv_message, send_message)
 from teleop import TeleopState
+from perception.radar import apply_follow_tuning
 from track import Track, TrackEvaluator
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -104,6 +105,8 @@ def load_config() -> dict:
             "hold_gap_margin_m": 1.0,
             "gain_mps_per_m": 0.6,
             "max_lead_speed_mps": 8.0,
+            "cap_filter_tau_s": 0.4, "cap_accel_mps2": 1.2,
+            "acc_feedforward": True,
             "track_gate_forward_m": 4.0, "track_gate_lateral_m": 1.5,
             "obstacle_max_abs_lateral_m": 20.0,
             "track_max_missed_s": 0.8, "track_rate_window_s": 0.8,
@@ -111,8 +114,34 @@ def load_config() -> dict:
             "max_range_rate_mps": 8.0, "stale_track_s": 0.2,
             "lost_hold_s": 0.4, "lost_stop_gap_m": 15.0,
             "lost_speed_mps": 3.0,
+            "lost_use_closing_speed": True, "lost_closing_epsilon_mps": 0.3,
+            "lost_search_at_lead_speed": True, "lost_hold_max_gap_m": 28.0,
+            "source_priority": ["fusion", "radar", "mono"],
+            "source_dedup_forward_m": 2.0, "source_dedup_lateral_m": 1.0,
             "lead_speed_alpha": 0.5,
             "path_margin_m": 0.25,
+        },
+        "radar": {
+            "enabled": False,
+            "mount_x": 3.2,
+            "target_center_offset_m": 1.35,
+            "target_overhang_m": 0.35,
+            "range_bias_m": 0.08,
+            "lateral_sign": -1.0,
+            "min_range_m": 2.0,
+            "max_range_m": 80.0,
+            "gate_range_m": 3.0,
+            "gate_lateral_m": 2.0,
+            "path_margin_m": 0.25,
+            "rate_alpha": 0.3,
+            "coast_s": 0.3,
+            "ttc_min_closing_mps": 0.5,
+            "extra_width_m": 1.8,
+            "sigma_range_m": 0.12,
+            "sigma_rate_mps": 0.2,
+            "max_targets": 12,
+            "confirm_mono_cars": True,
+            "follow_hold_gap_margin_m": 2.5,
         },
         "fault": {
             "mode": "none", "start_s": 0.0, "duration_s": 0.0,
@@ -141,6 +170,8 @@ def parse_args(config: dict) -> argparse.Namespace:
                         help="start in manual teleop mode instead of auto")
     parser.add_argument("--avoid", action="store_true",
                         help="enable E3.2 empty-scene lane-change avoidance")
+    parser.add_argument("--radar", action="store_true",
+                        help="enable radar+camera fusion (implies --follow)")
     parser.add_argument("--follow", action="store_true",
                         help="enable E3.3.0 dynamic lead-vehicle following")
     parser.add_argument("--display", action="store_true", default=config["display"],
@@ -151,6 +182,8 @@ def parse_args(config: dict) -> argparse.Namespace:
                         help="do not write sampled JPEG frames")
     parser.add_argument("--record-all", action="store_true",
                         help="record every frame for replay regression")
+    parser.add_argument("--max-sim-seconds", type=float, default=None,
+                        help="stop the run after this simulation time (0 = off)")
     parser.add_argument("--record-max", type=int, default=0,
                         help="stop recording after N frames (0 = unlimited)")
     parser.add_argument("--fault", choices=MODES, default=None,
@@ -267,6 +300,11 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
             control = pipeline.step(frame, msg.header, teleop.snapshot())
             control.seq = msg.seq
             send_message(conn, CONTROL, msg.seq, control.to_header())
+            max_sim = float(config.get("max_sim_seconds", 0.0) or 0.0)
+            if max_sim > 0.0 and sim_time >= max_sim:
+                print(f"[server] sim cap {max_sim:.1f} s reached; closing run",
+                      flush=True)
+                break
             latency_ms = (time.perf_counter() - t0) * 1000.0
 
             gt = None
@@ -322,10 +360,18 @@ def main() -> None:
     args = parse_args(config)
     if args.avoid and args.follow:
         raise SystemExit("--avoid and --follow are mutually exclusive")
+    if args.max_sim_seconds is not None:
+        config["max_sim_seconds"] = float(args.max_sim_seconds)
     if args.avoid:
         config.setdefault("avoidance", {})["enabled"] = True
     if args.follow:
         config.setdefault("following", {})["enabled"] = True
+    if args.radar:
+        config.setdefault("radar", {})["enabled"] = True
+        if not args.follow and not args.avoid:
+            # The prototype fuses radar into the following behaviour only.
+            config.setdefault("following", {})["enabled"] = True
+        apply_follow_tuning(config)
     stop_event = threading.Event()
 
     def _request_stop(signum, _frame):
@@ -347,6 +393,7 @@ def main() -> None:
         obstacle=config.get("obstacle"),
         avoidance=config.get("avoidance"),
         following=config.get("following"),
+        radar=config.get("radar"),
     )
     mode = "manual" if args.manual else str(config.get("start_mode", "auto"))
     teleop = TeleopState(

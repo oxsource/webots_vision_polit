@@ -18,6 +18,7 @@
   },
   "devices": {
     "camera": "camera",
+    "radar": "radar",
     "gps": "gps",
     "inertial_unit": "inertial unit",
     "gyro": "gyro",
