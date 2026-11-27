@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SR HMI · three.js</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { margin: 0; height: 100%; background: #0b0f14; overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .panel { position: absolute; background: rgba(10, 16, 22, .72);
+      border: 1px solid rgba(120, 170, 210, .25); border-radius: 8px;
+      color: #cfe3f5; padding: 10px 12px; font-size: 12px; line-height: 1.55;
+      backdrop-filter: blur(6px); }
+    #top-left { left: 16px; top: 16px; max-width: 420px; }
+    #top-left h1 { margin: 0 0 4px; font-size: 14px; font-weight: 600;
+      color: #eaf4ff; letter-spacing: .02em; }
+    .badge { display: inline-block; margin-top: 2px; padding: 1px 6px;
+      border-radius: 4px; background: rgba(255, 190, 90, .16);
+      color: #ffcf7a; border: 1px solid rgba(255, 190, 90, .35); font-size: 11px; }
+    #views { right: 16px; top: 16px; display: flex; gap: 6px; align-items: center; }
+    #views button, #views select { background: rgba(40, 70, 95, .55);
+      color: #d7ecff; border: 1px solid rgba(120, 170, 210, .35);
+      border-radius: 6px; padding: 4px 9px; font: inherit; cursor: pointer; }
+    #views button.active { background: rgba(90, 209, 255, .28); color: #fff; }
+    #bottom-left { left: 16px; bottom: 16px; width: min(300px, 46vw); }
+    #bottom-left .row { display: flex; justify-content: space-between; gap: 18px; }
+    #bottom-left .k { color: #7d9ab3; }
+    #bottom-left .v { color: #eaf4ff; }
+    #pip-wrap { right: 16px; bottom: 16px; padding: 6px; }
+    #pip { display: block; width: min(320px, 34vw); height: auto;
+      aspect-ratio: 4 / 3; object-fit: contain;
+      border-radius: 4px; background: #06090c; }
+    #pip.hidden { display: none; }
+    #legend { left: 16px; bottom: 160px; font-size: 11px; color: #9db8cf; }
+    @media (max-width: 900px) {
+      #legend { display: none; }
+      #top-left { max-width: 62vw; }
+      .panel { font-size: 11px; padding: 8px 10px; }
+    }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      margin-right: 4px; }
+    #progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+      background: rgba(120, 170, 210, .15); }
+    #progress-bar { height: 100%; width: 0; background: linear-gradient(90deg, #2b9cff, #6be0ff); }
+    #error { left: 50%; top: 50%; transform: translate(-50%, -50%);
+      max-width: 560px; color: #ffb4b4; border-color: rgba(255, 100, 100, .4); }
+    .hidden { display: none !important; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="top-left" class="panel">
+    <h1 id="title">SR HMI · loading…</h1>
+    <div id="meta">—</div>
+    <div><span class="badge">仿真定位 gps/yaw · 仅渲染</span>
+      <span class="badge">前向感知 ±34° / 雷达 ±45.8°</span></div>
+  </div>
+  <div id="views" class="panel">
+    <button id="btn-chase" class="active">追尾</button>
+    <button id="btn-bird">俯视</button>
+    <button id="btn-play">暂停</button>
+    <button id="btn-speed">1×</button>
+  </div>
+  <div id="legend" class="panel">
+    <span class="dot" style="background:#5ad1ff"></span>车
+    <span class="dot" style="background:#ffb347;margin-left:10px"></span>锥桶
+    <span class="dot" style="background:#ffd166;margin-left:10px"></span>未知(radar)
+    <span class="dot" style="background:#ff6b6b;margin-left:10px"></span>雷达接近
+    <span class="dot" style="background:#74c0fc;margin-left:10px"></span>雷达远离
+  </div>
+  <div id="bottom-left" class="panel">
+    <div class="row"><span class="k">mode</span><span class="v" id="hud-mode">—</span></div>
+    <div class="row"><span class="k">speed</span><span class="v" id="hud-speed">—</span></div>
+    <div class="row"><span class="k">target</span><span class="v" id="hud-target">—</span></div>
+    <div class="row"><span class="k">gap</span><span class="v" id="hud-gap">—</span></div>
+    <div class="row"><span class="k">ttc</span><span class="v" id="hud-ttc">—</span></div>
+  </div>
+  <div id="pip-wrap" class="panel">
+    <img id="pip" class="hidden" alt="camera" />
+  </div>
+  <div id="progress"><div id="progress-bar"></div></div>
+  <div id="error" class="panel hidden"></div>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

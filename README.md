@@ -7,7 +7,7 @@
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 136 个单测
+make check        # py_compile + 138 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
 make smoke-avoid  # 空场景借道：静态车挡道、左车道空，检查绕行/回原车道
@@ -88,8 +88,13 @@ server/
   src/teleop.py
   tools/replay.py                 # 回放回归
   tools/perception_audit.py       # 单目/雷达测距、测速、TTC 离线审计
-  tests/                          # 136 个单测
-Makefile                          # check/smoke/regression/demo/radar/perception-audit
+  tools/sr_scene_export.py        # trace → 中立 SR 场景流（SR HMI，F0）
+  tests/                          # 138 个单测
+viewer_three/                     # three.js SR HMI 离线回放（F0）
+  index.html                      # 固定追尾/俯视 + HUD + 相机 PIP
+  js/main.js                      # 场景组装/插值/相机控制
+  vendor/                         # three@0.187.0（MIT，本地 vendored，离线可用）
+Makefile                          # check/smoke/regression/demo/radar/perception-audit/sr-*
 docs/
   design.md                       # 方案设计与落地记录
   e3_obstacle_avoidance.md        # E3 双车道/障碍物设计
@@ -97,6 +102,7 @@ docs/
   perception_audit.md             # 单目/雷达距离、距离率、TTC 实测报告
   radar_fusion.md                 # 雷达融合设计、约定与实测结果
   e331_cutin_braking.md           # E3.3.1 切入/急刹设计方案（已归档，未实施）
+  sr_reconstruction_feasibility.md # SR 车载 HMI 环境渲染可行性（three.js 主路径）
   prototypes/camera_smoke/        # 最小相机冒烟工程
 reports/perception/               # 审计输出（本地生成，不入库）
 ```
@@ -437,13 +443,27 @@ make regression-follow
 
 限制：单前向雷达在 15 m 半径弯道约 24 m 弧长后仍会丢失前车，覆盖传感器仍是前置条件；1–4 s TTC 区间与切进行为尚未实现。E3.3.1 应在雷达路径上实现，并把覆盖传感器、1–4 s TTC 场景和切进行为作为前置条件。
 
+## SR HMI 行车环境渲染（F0，2026-11-27）
+
+用感知输出驱动车载 HMI 风格的 3D 周边画面，**离线、不影响控制链路**。渲染主路径是 three.js；Rerun 仅作 Debug（trace 原文/时序/真值叠加）。可行性、边界与里程碑见 [docs/sr_reconstruction_feasibility.md](docs/sr_reconstruction_feasibility.md)。
+
+```bash
+make sr-export SR_RUN=server/artifacts/run_20261127-144402   # trace → viewer_three/data/<run>/scene.json
+make sr-view   SR_RUN=server/artifacts/run_20261127-144402   # 打印 URL 并起本地静态服务
+# 浏览器打开 http://localhost:8000/?scene=data/<run>/scene.json
+```
+
+F0 已实现：自车/轨迹、道路面与车道边界（由 `track.json` 的车道几何生成）、虚线中心线、雷达点（接近红/远离蓝）、融合/radar-only 目标框、相机 PIP、速度/间距 HUD；固定追尾与俯视两档视角，20 Hz 数据插值回放。验证：历史雷达 run 在浏览器可回放，无 console 错误。
+
+边界：只显示相机 ±34°、雷达 ±45.8° 的观测扇区，不声称 360°；`gps/yaw` 是仿真定位，仅作渲染脚手架，不回灌感知/规划/控制；道路来自地图（map 辅助），感知驱动的车道带与 Kit Cidade 资产在 F1/F2。
+
 ## 测试
 
 ```bash
 python3 -m unittest discover -s server/tests -v
 ```
 
-136 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入和回放对比。
+138 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入、回放对比和 SR 场景流导出（坐标换算/雷达世界点/道路边界/帧拷贝）。
 
 ## 已知事项
 

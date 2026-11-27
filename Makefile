@@ -52,19 +52,21 @@ TIMEOUT     ?= $(shell command -v timeout 2>/dev/null || command -v gtimeout 2>/
 RUN         ?= $(shell ls -dt server/artifacts/run_*/replay_report.json 2>/dev/null | head -1 | xargs -n1 dirname 2>/dev/null)
 AUDIT_RUN   ?= $(shell ls -dt server/artifacts/run_* 2>/dev/null | head -1)
 AUDIT_OUT   ?=
+SR_RUN      ?= $(shell ls -dt server/artifacts/run_* 2>/dev/null | head -1)
+SR_PORT     ?= 8000
 
 .PHONY: help deps compile test check gen-track gen-obstacle gen-avoid gen-follow \
         server server-manual fault record webots webots-fast demo demo-obstacle \
         demo-avoid demo-follow demo-radar smoke smoke-obstacle smoke-avoid \
         smoke-follow smoke-radar \
         regression regression-avoid regression-follow regression-radar \
-        verify replay artifacts \
-        perception-audit clean clean-artifacts
+        verify replay artifacts perception-audit \
+        sr-export sr-view sr-demo clean clean-artifacts
 
 help:
 	@echo "Webots vision autopilot"
 	@echo ""
-	@echo "  make check             py_compile + 112 unit tests"
+	@echo "  make check             py_compile + 138 unit tests"
 	@echo "  make smoke             headless server+Webots ~12 s, prints metrics"
 	@echo "  make smoke-obstacle    static cone/car scenario, checks obstacle stop"
 	@echo "  make smoke-avoid       static car + empty adjacent lane, checks lane-change avoidance"
@@ -91,6 +93,9 @@ help:
 	@echo "  make record            server with --record-all --record-max 400"
 	@echo "  make replay            replay latest verified run (or RUN=...)"
 	@echo "  make perception-audit  quantify mono range/rate against scenario truth"
+	@echo "  make sr-export         export a run to viewer_three/data (SR scene stream)"
+	@echo "  make sr-view           serve viewer_three on :$(SR_PORT) (open printed URL)"
+	@echo "  make sr-demo           export latest run + serve the three.js viewer"
 	@echo "  make artifacts         show latest run directory"
 	@echo "  make deps              pip install -r server/requirements.txt"
 	@echo "  make clean             remove caches / Webots project metadata"
@@ -346,6 +351,18 @@ perception-audit:
 	@test -n "$(AUDIT_RUN)" || { echo "no run found; pass AUDIT_RUN=server/artifacts/run_..."; exit 1; }
 	@$(PYTHON) server/tools/perception_audit.py --run $(AUDIT_RUN) \
 		$(if $(AUDIT_OUT),--out $(AUDIT_OUT),)
+
+sr-export:
+	@test -n "$(SR_RUN)" || { echo "no run found; pass SR_RUN=server/artifacts/run_..."; exit 1; }
+	@$(PYTHON) server/tools/sr_scene_export.py --run $(SR_RUN)
+
+sr-view:
+	@test -n "$(SR_RUN)" || { echo "no run found; pass SR_RUN=server/artifacts/run_..."; exit 1; }
+	@echo "open http://localhost:$(SR_PORT)/?scene=data/$(notdir $(SR_RUN))/scene.json"
+	@$(PYTHON) -m http.server -d viewer_three $(SR_PORT)
+
+sr-demo: sr-export
+	@$(MAKE) sr-view
 
 artifacts:
 	@ls -dt server/artifacts/run_* 2>/dev/null | head -1 || echo "no artifacts yet"

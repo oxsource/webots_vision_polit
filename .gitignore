@@ -11,3 +11,9 @@ reports/perception/
 # Webots-generated project metadata
 *.wbproj
 *.wbproj.bak
+
+# SR viewer exported data (reproduce with: make sr-export)
+viewer_three/data/
+
+# Kit Cidade low-poly assets (CC0, downloaded locally)
+assets/
