@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from perception.obstacles import ObstacleObservation
-from safety import clamp
+from common.safety import clamp
 
 
 @dataclass

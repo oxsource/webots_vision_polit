@@ -195,7 +195,7 @@ E3.1 及之后：
 
 - `track/track.json` 升级为 `stadium_v2`：`lane_count=2`、`lane_width=3.5`、`start_lane=0`，中心虚线 3 m 线段 / 6 m 间隔；车辆起点为 `(-20, 13.25)`。
 - `tools/gen_track.py` 生成两条外侧实线和中心虚线，路面宽 7.4 m；`Road` 使用 `numberOfLanes=2`、`numberOfForwardLanes=2`。
-- `server/src/track.py` 增加 `lane_offset/lane_pose/start_pose`；`TrackEvaluator` 进度用道路中心线、横向误差用目标车道中心线，并记录 `e_road` 作为诊断。
+- `server/src/eval/track.py` 增加 `lane_offset/lane_pose/start_pose`；`TrackEvaluator` 进度用道路中心线、横向误差用目标车道中心线，并记录 `e_road` 作为诊断。
 - `server/src/perception/lanes.py` 保持 ego-lane 跟踪，新增首帧 `start_centered` 先验；单边推断、bootstrap 和 EMA 记忆继续工作。
 - `server/config.json` 和 `main.py` 的 `lane.width` 改为 3.5；相机、Pure Pursuit、安全门控不变。
 
@@ -238,7 +238,7 @@ E3.2 选择**空场景借道绕行**：静态车挡右车道、相邻左车道�
 
 实现：
 
-- `server/src/avoidance.py`：`cruise → shift → pass → return` 状态机；启动条件为 blocker 在 `[18, 30] m` 且左车道 30 m 内无目标；shift/return 以 1.6 m/s 横向速率移动 3.5 m，速度上限 4 m/s；通过后行驶 12 m 再回原车道。
+- `server/src/decision/avoidance.py`：`cruise → shift → pass → return` 状态机；启动条件为 blocker 在 `[18, 30] m` 且左车道 30 m 内无目标；shift/return 以 1.6 m/s 横向速率移动 3.5 m，速度上限 4 m/s；通过后行驶 12 m 再回原车道。
 - `Pipeline`：主 `LaneDetector` 跟踪右车道；第二个 `LaneDetector` 在每次借道开始时以 `initial_offset=+3.5 m` 重置并跟踪左车道；借道时路径偏移为 `avoidance.offset - lane_width`，完成后等主车道模型稳定 5 帧再 handover。
 - 路径门控：借道激活后用 ego 半宽 0.95 m + 近距宽度裁剪 + 曲率上限做物理间距判断，避免近距离检测框被画面裁切时误停。
 - 场景：`track/scenarios/e32_static_avoid.json` → `track_obstacle_avoid.wbt`；`make gen-avoid`、`make demo-avoid`、`make smoke-avoid`、`make regression-avoid`。
@@ -264,7 +264,7 @@ E3.3.0 选择**同车道慢速前车跟随**：前车由场景控制器沿 `trac
 实现：
 
 - `server/src/perception/tracking.py`：按 kind + 4 m 前向/1.5 m 横向门限关联检测，维护 track id；距离取最近 5 帧中值，距离变化率取 0.8 s 最小二乘斜率，只用于诊断和丢失判断。
-- `server/src/following.py`：`desired = 10 m + 1.5 s × v_ego`，`v_target = 0.6 × (gap - desired)`；不使用距离变化率前馈，避免单目测距抖动被放大。发布给管线的速度上限做 EMA（`cap_filter_tau_s=0.4`）+ 加速度限幅（`cap_accel_mps2=1.2`）；雷达/融合前车（`sigma_rate` 可信）改用带前馈的 ACC 律 `v_pub = v_lead + 0.6·(gap − desired)`（`v_lead = v + range_rate`，`acc_feedforward` 默认开），把 ego 车速移出代数式，抑制跟车时约 1 Hz 的前后窜动（车身俯仰会让相机视图点头）；单目仍用间距律。间距律与停车/再起步仍立即生效。间距不足或目标速度进入近距区间时 `hold`；目标速度恢复到 2.0 m/s 以上才解除。丢失策略（2026-11-27 复核）：可信距离率（带 `sigma_rate`，雷达/融合）显示仍在接近或进入 9 m 停车带才停车，正在远离则低速搜索；单目距离率不可信，退回旧的 15 m x 间距规则。选前车时同一位置优先 fusion/radar 而非纯 mono。
+- `server/src/decision/following.py`：`desired = 10 m + 1.5 s × v_ego`，`v_target = 0.6 × (gap - desired)`；不使用距离变化率前馈，避免单目测距抖动被放大。发布给管线的速度上限做 EMA（`cap_filter_tau_s=0.4`）+ 加速度限幅（`cap_accel_mps2=1.2`）；雷达/融合前车（`sigma_rate` 可信）改用带前馈的 ACC 律 `v_pub = v_lead + 0.6·(gap − desired)`（`v_lead = v + range_rate`，`acc_feedforward` 默认开），把 ego 车速移出代数式，抑制跟车时约 1 Hz 的前后窜动（车身俯仰会让相机视图点头）；单目仍用间距律。间距律与停车/再起步仍立即生效。间距不足或目标速度进入近距区间时 `hold`；目标速度恢复到 2.0 m/s 以上才解除。丢失策略（2026-11-27 复核）：可信距离率（带 `sigma_rate`，雷达/融合）显示仍在接近或进入 9 m 停车带才停车，正在远离则低速搜索；单目距离率不可信，退回旧的 15 m x 间距规则。选前车时同一位置优先 fusion/radar 而非纯 mono。
 - `client/controllers/lead_car/lead_car.py`：前车 0–10 s 4 m/s，13 s 停车，18–22 s 加速，之后 3.5 m/s；前车真值不进入 ego 控制。
 - 相机点头修复（2026-11-27）：相机刚性在车身上，车身俯仰会让画面上下晃（IMU 实测 follow 高频俯仰约为纯车道保持 1.5 倍）。`VisionCar.proto` 悬挂弹簧 100000→140000 N/m、阻尼 4000→9000、质心 z 0.55→0.42；同段 5 m/s 雷达跟车俯仰 std 0.40→0.20°、>1 Hz 分量 0.18→0.086°，最小间距 11.67 m、0 越界不变。未降低 `cap_accel_mps2`（会让最小间距掉到 ~9 m）。trace 现记录 `roll/pitch/gyro` 供复测。
 - `track/scenarios/e33_dynamic_lead.json` → `client/worlds/track_dynamic_lead.wbt`；`make gen-follow`、`make demo-follow`、`make smoke-follow`、`make regression-follow`。

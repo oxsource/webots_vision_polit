@@ -7,13 +7,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
-from avoidance import AvoidancePlanner  # noqa: E402
+from decision.avoidance import AvoidancePlanner  # noqa: E402
 from perception.lanes import LaneObservation  # noqa: E402
 from perception.obstacles import (  # noqa: E402
     ObstacleObservation, obstacle_in_path,
 )
 from pipeline import Pipeline, TeleopCommand  # noqa: E402
-from policy.pure_pursuit import PolicyOutput  # noqa: E402
+from control.pure_pursuit import PolicyOutput  # noqa: E402
 
 
 def avoidance_config():

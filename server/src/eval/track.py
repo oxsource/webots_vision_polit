@@ -15,7 +15,13 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+# Locate the repo root by walking up to the directory that holds track/track.json,
+# so this stays correct regardless of how deep the module sits.
+ROOT = next(
+    (p for p in Path(__file__).resolve().parents
+     if (p / "track" / "track.json").exists()),
+    Path(__file__).resolve().parents[3],
+)
 TRACK_PATH = ROOT / "track" / "track.json"
 
 

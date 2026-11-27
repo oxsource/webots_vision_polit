@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from perception.lanes import LaneObservation  # noqa: E402
-from policy.pure_pursuit import (PolicyConfig, PurePursuitPolicy,  # noqa: E402
+from control.pure_pursuit import (PolicyConfig, PurePursuitPolicy,  # noqa: E402
                                  VehicleState)
 
 

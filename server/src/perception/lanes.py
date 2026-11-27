@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from safety import clamp
+from common.safety import clamp
 
 
 @dataclass

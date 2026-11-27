@@ -14,7 +14,7 @@ import sys
 import threading
 
 from pipeline import TeleopCommand
-from safety import clamp
+from common.safety import clamp
 
 
 class TeleopState:

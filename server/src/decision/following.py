@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from perception.lanes import LaneObservation
 from perception.obstacles import obstacle_in_path
 from perception.tracking import TrackedObstacle
-from safety import clamp
+from common.safety import clamp
 
 
 @dataclass

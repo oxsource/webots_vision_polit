@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from perception.lanes import LaneObservation
 from perception.obstacles import obstacle_in_path
 from perception.tracking import TrackedObstacle
-from safety import clamp
+from common.safety import clamp
 
 
 @dataclass

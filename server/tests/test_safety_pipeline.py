@@ -10,8 +10,8 @@ sys.path.insert(0, str(ROOT / "server" / "src"))
 from perception.lanes import LaneObservation  # noqa: E402
 from perception.obstacles import ObstacleObservation  # noqa: E402
 from pipeline import Pipeline, TeleopCommand  # noqa: E402
-from policy.pure_pursuit import PolicyOutput  # noqa: E402
-from safety import clamp, rate_limit  # noqa: E402
+from control.pure_pursuit import PolicyOutput  # noqa: E402
+from common.safety import clamp, rate_limit  # noqa: E402
 
 
 class SafetyTests(unittest.TestCase):

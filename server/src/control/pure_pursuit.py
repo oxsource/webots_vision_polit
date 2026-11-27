@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass, field
 
 from perception.lanes import LaneObservation
-from safety import clamp, rate_limit
+from common.safety import clamp, rate_limit
 
 
 @dataclass

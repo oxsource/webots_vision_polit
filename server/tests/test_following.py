@@ -7,12 +7,12 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
-from following import LeadFollower  # noqa: E402
+from decision.following import LeadFollower  # noqa: E402
 from perception.lanes import LaneObservation  # noqa: E402
 from perception.obstacles import ObstacleObservation  # noqa: E402
 from perception.tracking import ObstacleTracker, TrackedObstacle  # noqa: E402
 from pipeline import Pipeline, TeleopCommand  # noqa: E402
-from policy.pure_pursuit import PolicyOutput  # noqa: E402
+from control.pure_pursuit import PolicyOutput  # noqa: E402
 
 
 def lane():

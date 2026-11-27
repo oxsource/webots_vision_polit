@@ -27,7 +27,7 @@ from perception.lanes import LaneObservation
 from perception.obstacles import (
     ObstacleObservation, nearest_in_path, obstacle_in_path,
 )
-from safety import clamp
+from common.safety import clamp
 
 
 @dataclass

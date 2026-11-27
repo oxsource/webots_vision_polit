@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
-from track import Track, TrackEvaluator  # noqa: E402
+from eval.track import Track, TrackEvaluator  # noqa: E402
 
 
 class TrackTests(unittest.TestCase):

@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from perception.lanes import CameraModel  # noqa: E402
-from track import Track  # noqa: E402
+from eval.track import Track  # noqa: E402
 
 FRAME_W = 640
 FRAME_H = 480

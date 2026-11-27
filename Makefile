@@ -101,7 +101,9 @@ deps:
 
 compile:
 	@$(PYTHON) -m py_compile server/src/*.py server/src/perception/*.py \
-		server/src/policy/*.py server/tools/*.py server/tests/*.py \
+		server/src/common/*.py server/src/control/*.py \
+		server/src/decision/*.py server/src/eval/*.py \
+		server/tools/*.py server/tests/*.py \
 		client/controllers/autopilot/*.py client/controllers/lead_car/*.py tools/gen_track.py
 	@echo "compile: OK"
 

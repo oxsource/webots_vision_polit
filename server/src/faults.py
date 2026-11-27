@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from safety import clamp
+from common.safety import clamp
 
 MODES = ("none", "blur", "noise", "darken", "occlude", "black", "missing", "freeze")
 

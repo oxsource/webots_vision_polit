@@ -21,7 +21,7 @@ from controller import Supervisor
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
-from track import Track  # noqa: E402
+from eval.track import Track  # noqa: E402
 
 
 def parse_profile(text: str) -> list[tuple[float, float]]:

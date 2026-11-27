@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 from perception.lanes import CameraModel, GroundBEV, LaneObservation
-from safety import clamp
+from common.safety import clamp
 
 
 @dataclass

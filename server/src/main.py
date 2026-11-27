@@ -24,13 +24,13 @@ import cv2
 import numpy as np
 
 from faults import MODES, FaultInjector
-from logger import RunLogger
+from eval.logger import RunLogger
 from pipeline import Control, Pipeline
 from protocol import (CONTROL, ERROR, FRAME, HELLO, HELLO_ACK, VERSION,
                       ProtocolError, recv_message, send_message)
 from teleop import TeleopState
 from perception.radar import apply_follow_tuning
-from track import Track, TrackEvaluator
+from eval.track import Track, TrackEvaluator
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 CONFIG_PATH = BASE_DIR / "config.json"

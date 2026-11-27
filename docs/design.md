@@ -187,21 +187,26 @@ one/
 ├── server/
 │   ├── config.json
 │   ├── src/
-│   │   ├── main.py                   # TCP 服务入口
-│   │   ├── protocol.py
-│   │   ├── pipeline.py               # auto/manual + 感知/策略 + 安全门控
-│   │   ├── avoidance.py              # E3.2 空场景借道状态机
-│   │   ├── following.py              # E3.3.0 前车保距/停车/再起步
+│   │   ├── main.py                   # TCP 服务入口（装配）
+│   │   ├── protocol.py               # 帧协议
+│   │   ├── pipeline.py               # 薄编排：感知→决策→控制 + 安全门控
 │   │   ├── faults.py                 # 故障注入（blur/noise/.../freeze）
-│   │   ├── track.py                  # 中心线几何 + GT 投影（仅评测）
-│   │   ├── safety.py
 │   │   ├── teleop.py                 # 终端命令遥控 / 模式切换
-│   │   ├── logger.py                 # JSONL/预览/叠加图/指标
-│   │   ├── perception/lanes.py       # 地面 BEV + 车道拟合
-│   │   ├── perception/obstacles.py   # 静态/动态障碍物颜色检测 + 地面反投影
-│   │   ├── perception/tracking.py    # E3.3.0 目标关联 + 距离中值/滚动变化率
-│   │   ├── perception/radar.py       # 雷达+相机融合（纵向雷达/横向相机）
-│   │   └── policy/pure_pursuit.py    # Pure Pursuit + 曲率限速
+│   │   ├── common/safety.py          # clamp / rate_limit 工具
+│   │   ├── perception/               # 感知处理层
+│   │   │   ├── lanes.py              # 地面 BEV + 车道拟合
+│   │   │   ├── obstacles.py          # 颜色检测 + 地面反投影
+│   │   │   ├── tracking.py           # 目标关联 + 距离中值/滚动变化率
+│   │   │   └── radar.py              # 雷达+相机融合（纵向雷达/横向相机）
+│   │   ├── decision/                 # 决策层
+│   │   │   ├── avoidance.py          # E3.2 空场景借道状态机
+│   │   │   └── following.py          # E3.3.0 前车保距/停车/再起步
+│   │   ├── control/                  # 控制/输出层
+│   │   │   ├── pure_pursuit.py       # Pure Pursuit + 曲率限速
+│   │   │   └── types.py              # Control / TeleopCommand 输出类型
+│   │   └── eval/                     # 评测（仅主程序/tools 用，不进控制）
+│   │       ├── track.py              # 中心线几何 + GT 投影（仅评测）
+│   │       └── logger.py             # JSONL/预览/叠加图/指标
 │   ├── tools/replay.py               # 回放回归
 │   ├── tools/perception_audit.py     # 单目/雷达离线审计
 │   ├── tests/                        # 125 个单测
@@ -662,7 +667,7 @@ E3.2 在 E3.1 的检测/跟停之上增加一次**受控的借道绕行**，边�
 - 动作：减速 → 向左偏移一个车道宽（3.5 m）→ 通过 blocker → 回到右车道。
 - 开关：`--avoid` 显式启用，默认关闭；E3.1 场景仍走跟停，不会误触发借道。
 
-**状态机**（`server/src/avoidance.py`）：
+**状态机**（`server/src/decision/avoidance.py`）：
 
 ```text
 cruise -> shift -> pass -> return -> cruise
@@ -686,7 +691,7 @@ E3.3.0 在 E3.1 的检测接口上增加**同车道慢速前车**的跟踪与保
 - 场景：`track/scenarios/e33_dynamic_lead.json` 生成蓝色前车，初始位于 ego lane 前方 15 m；0–10 s 4 m/s，13 s 停车，18–22 s 加速，之后 3.5 m/s。
 - 前车由 `client/controllers/lead_car/lead_car.py` 按 `track.json` 的车道中心运动；前车真值只用于场景生成，ego 仍只读相机，不读取 Supervisor/`Camera.recognition`。
 - `server/src/perception/tracking.py`：按 kind + 4 m 前向/1.5 m 横向门限关联；距离取最近 5 帧中值，距离变化率取 0.8 s 最小二乘斜率；track id 用于在弯道上保持同一前车，避免用 20 m 外二次车道外推做重关联。动态跟随把图像横向门限临时放宽到 20 m 以覆盖 15 m 半径弯道，E3.1/E3.2 仍用 4.2 m。
-- `server/src/following.py`：`desired = min_gap + time_gap × v_ego`（默认 10 m + 1.5 s）；`v_target = clamp(k × (gap - desired), 0, max)`（k=0.6）。控制**不使用**距离变化率前馈，因为单目测距抖动会把它放大成数 m/s 的虚假速度。
+- `server/src/decision/following.py`：`desired = min_gap + time_gap × v_ego`（默认 10 m + 1.5 s）；`v_target = clamp(k × (gap - desired), 0, max)`（k=0.6）。控制**不使用**距离变化率前馈，因为单目测距抖动会把它放大成数 m/s 的虚假速度。
 - 速度目标平滑（2026-11-27，修复 follow 画面点头/抖动）：间距律每 20 Hz 重算，且 `desired` 含当前车速，反馈系数 0.6×1.5=0.9、无阻尼，叠加策略 3 m/s² 限幅会形成约 1 Hz 的三角波（车速前后窜，车身俯仰带动相机上下晃）。两步处理：**(A)** 对**发布给管线**的速度上限做 EMA（`cap_filter_tau_s=0.4`）+ 加速度限幅（`cap_accel_mps2=1.2`）；**(B)** 雷达/融合前车（`sigma_rate` 可信）改用带前馈的 ACC 律 `v_pub = v_lead + gain·(gap − (min_gap + time_gap·v_lead))`，其中 `v_lead = v_ego + range_rate`——把 ego 车速从代数式中移除、只保留间距积分，从源头消掉极限环；单目没有可信测速仍用间距律（`acc_feedforward` 开关，默认开）。间距律本身、hold/resume 与停车仍立即生效、不改。
 - 停车/再起步：`gap ≤ 9 m` 或目标速度进入近距区间时锁存 `hold`；目标速度回到 2.0 m/s 以上才解除；`hold` 时平滑状态复位到 0，再起步是缓坡加速。
 - 相机画面抖动（2026-11-27 定位并修复）：相机刚性装在车身 `extensionSlot`，**车身俯仰（pitch）**会直接让画面上下点头。用 IMU 实测（已把 `roll/pitch/gyro` 记入 trace）：follow 的高频俯仰（>1 Hz）约 0.18°、gyro pitch-rate 0.029 rad/s，约为纯车道保持的 1.5 倍；跟停瞬间 `brake=1`、3 m/s² 减速会在 0.25 s 内带来约 0.7° 俯仰（1°≈8 px）。这是物理俯仰，不是速度环震荡。**修复在物理层**：`VisionCar.proto` 悬挂弹簧 100000→140000 N/m、阻尼 4000→9000，质心 z 0.55→0.42。同段 5 m/s 雷达跟车实测：俯仰 std 0.40→0.20°、>1 Hz 分量 0.18→0.086°、gyro pitch-rate 0.029→0.014 rad/s（约减半），最小间距 11.67 m、0 越界不变。未采用“急停改缓坡”：把 `cap_accel_mps2` 降到 0.8 会让减速变慢、最小间距从 11.6 掉到 9.0 m，是用安全换舒适，故保留 1.2、只改物理。
@@ -732,7 +737,7 @@ E3.3.0 在 E3.1 的检测接口上增加**同车道慢速前车**的跟踪与保
 
 ### 8.4 横向控制（Pure Pursuit 为主，Stanley 备选）
 
-M1 实现位于 `server/src/policy/pure_pursuit.py`：
+M1 实现位于 `server/src/control/pure_pursuit.py`：
 
 ```text
 l_d = clamp(5.0 + 0.55·v, 5.0, 9.0)          # 前视距离（m）
@@ -860,9 +865,9 @@ M1 已完成（2026-11-24），交付：
 
 - `track/track.json` + `tools/gen_track.py`：234.25 m 体育场环道，70 m 直道、15 m 半径、4 m 单车道路面；世界文件由脚本生成，中心线几何同时供评测使用。
 - `server/src/perception/lanes.py`：相机模型反投影地面 BEV、白色掩码、逐行跟踪、近场鲁棒二次拟合、单边车道宽推断、EMA + 0.5 s 记忆、BEV 调试叠加图。
-- `server/src/policy/pure_pursuit.py`：5–9 m 速度自适应前视距离、曲率限速、置信度降速、转向/速度速率限制。
+- `server/src/control/pure_pursuit.py`：5–9 m 速度自适应前视距离、曲率限速、置信度降速、转向/速度速率限制。
 - `server/src/pipeline.py`：auto/manual 双模式；`start/stop/auto/manual/speed/steer/status` 终端命令；低置信度与车道丢失停车。
-- `server/src/track.py`：GPS 最近点投影、横向误差、圈数解包；只写日志与 `metrics.json`，不进入控制链路。
+- `server/src/eval/track.py`：GPS 最近点投影、横向误差、圈数解包；只写日志与 `metrics.json`，不进入控制链路。
 - 34 个单测覆盖协议、单位、环道几何、车道拟合、Pure Pursuit 符号/限速、管线门控。
 
 M1 实测（本机，Webots R2025a，`--mode=realtime`，`--speed 5`）：
@@ -884,7 +889,7 @@ M2 已完成（2026-11-24），交付：
 
 - `server/tools/replay.py` + `--record-all/--record-max`：保存 client 原始 JPEG，逐帧重跑管线并与 `control.jsonl` 比对，生成 `replay_report.json`。
 - `perception/lanes.py`：弯道冷启动 bootstrap（中心/航向/曲率网格 + 车道内后轴偏移约束）、`line_bias=0.17 m` 单边标定、后轴偏移诊断输出；单边左右由 prior 判定，不再依赖短弧曲率。
-- `policy/pure_pursuit.py`：`lat_accel_max=5.0`，8 m/s 下 R=15 m 弯道不被曲率限速；`steer_gain` 参数保留（默认 1.0，1.08 实测会失稳，已回退）。
+- `control/pure_pursuit.py`：`lat_accel_max=5.0`，8 m/s 下 R=15 m 弯道不被曲率限速；`steer_gain` 参数保留（默认 1.0，1.08 实测会失稳，已回退）。
 - `server/src/faults.py`：blur/noise/darken/occlude/black/missing/freeze 七种注入，按仿真时间调度；CLI `--fault*`。
 - `pipeline.py`：冻结帧（stale）、超速、航向漂移门控；持久故障**锁存** stop，避免每 0.5 s 停/走循环。
 - 56 个单测（新增故障注入、回放对比、冷启动、安全门控、scenery 配置）。
@@ -940,11 +945,11 @@ M2 实测（本机，Webots R2025a）：
 
 实测（8 m/s、fast、15 s）：车辆挡道场景进入 `follow` 后 `stop` 锁存，car 检测 126 帧、cone 39 帧，0 越界；交通锥挡道场景同样 `follow`→`stop` 锁存，cone 71 帧、car 127 帧，0 越界。基础无障碍 8 m/s smoke 为 1.495 圈 / 350.29 m、0 越界、无 false obstacle；E3.0 400 帧回放在开启障碍物检测后仍为 0 偏差；82 个单测通过。另在 8 m/s 行驶中手动 SIGSTOP server 0.6 s：恢复后 1.839 圈 / 430.89 m、0 越界，client 保持最后转向且没有重连。当前检测依赖场景颜色约定，未做绕行、动态障碍物和后方变道盲区。
 
-**E3.2 空场景借道绕行（2026-11-25）**：新增 `server/src/avoidance.py`、目标左车道检测器和 `track/scenarios/e32_static_avoid.json`。静态车挡右车道时，前视检测确认左车道 30 m 内空闲，`--avoid` 下执行 `cruise → shift → pass → return`，减速到 4 m/s、横向偏移 3.5 m、通过后回右车道；默认关闭 `--avoid`，E3.1 场景仍走跟停。目标车道检测器在每次借道开始时重置，避免长时间运行后漂移到主车道；借道完成后再等主车道模型稳定 5 帧才 handover 回主检测器。
+**E3.2 空场景借道绕行（2026-11-25）**：新增 `server/src/decision/avoidance.py`、目标左车道检测器和 `track/scenarios/e32_static_avoid.json`。静态车挡右车道时，前视检测确认左车道 30 m 内空闲，`--avoid` 下执行 `cruise → shift → pass → return`，减速到 4 m/s、横向偏移 3.5 m、通过后回右车道；默认关闭 `--avoid`，E3.1 场景仍走跟停。目标车道检测器在每次借道开始时重置，避免长时间运行后漂移到主车道；借道完成后再等主车道模型稳定 5 帧才 handover 回主检测器。
 
 实测（8 m/s、fast、22 s）：2.049 圈 / 480.3 m，`starts=2 / passes=2 / completes=2 / aborts=0`，最大 offset 3.5 m，最近近距横向间距 2.482 m，`off_road=0`；server p95 8.25 ms；5 m/s 同样通过（1.349 圈 / 316.04 m，0 驶出道路）；`make regression-avoid` 400 帧回放所有对比字段偏差 0；82 个单测通过。限制仍是空场景假设和无后/侧感知，不能宣称真实交通下的安全变道。
 
-**E3.3.0 动态前车跟踪与跟随（2026-11-25）**：新增 `server/src/perception/tracking.py`、`server/src/following.py`、`client/controllers/lead_car/lead_car.py` 和 `track/scenarios/e33_dynamic_lead.json`。`ObstacleTracker` 按 kind + 门限关联检测，距离取短时中值、变化率取 0.8 s 斜率；`LeadFollower` 使用 10 m + 1.5 s 时距和间距比例律，间距不足时 hold，目标速度回到 2.0 m/s 以上才再起步。前车由场景控制器沿车道中心运动，ego 只读相机。
+**E3.3.0 动态前车跟踪与跟随（2026-11-25）**：新增 `server/src/perception/tracking.py`、`server/src/decision/following.py`、`client/controllers/lead_car/lead_car.py` 和 `track/scenarios/e33_dynamic_lead.json`。`ObstacleTracker` 按 kind + 门限关联检测，距离取短时中值、变化率取 0.8 s 斜率；`LeadFollower` 使用 10 m + 1.5 s 时距和间距比例律，间距不足时 hold，目标速度回到 2.0 m/s 以上才再起步。前车由场景控制器沿车道中心运动，ego 只读相机。
 
 实测：5 m/s fast smoke 1.433 圈 / 335.69 m，hold 1、resume 1，最小检测间距 10.63 m；8 m/s fast smoke 1.427 圈 / 334.17 m，hold 1、resume 1，最小检测间距 10.72 m；两者 0 越界，server p95 5.79–5.84 ms；`make regression-follow` 400 帧回放所有对比字段偏差 0；93 个单测通过。
 

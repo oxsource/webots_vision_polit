@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
-from track import Track  # noqa: E402
+from eval.track import Track  # noqa: E402
 
 WORLD_PATH = ROOT / "client" / "worlds" / "track.wbt"
 

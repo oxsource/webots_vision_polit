@@ -15,51 +15,19 @@ steering/speed are rate limited, and sustained low confidence stops the car.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
 
 import numpy as np
 
+from common.safety import clamp
+from control.pure_pursuit import PolicyConfig, PurePursuitPolicy, VehicleState
+from control.types import Control, TeleopCommand
+from decision.avoidance import AvoidancePlanner
+from decision.following import LeadFollower
 from perception.lanes import CameraModel, LaneDetector, LaneObservation
 from perception.obstacles import (ObstacleDetector, ObstacleObservation,
                                   nearest_in_path, obstacle_speed_limit)
 from perception.radar import RadarFusion, parse_targets
 from perception.tracking import ObstacleTracker
-from policy.pure_pursuit import PolicyConfig, PurePursuitPolicy, VehicleState
-from avoidance import AvoidancePlanner
-from following import LeadFollower
-from safety import clamp
-
-
-@dataclass
-class TeleopCommand:
-    speed: float = 0.0
-    steer: float = 0.0
-    brake: float = 1.0
-    source: str = "init"
-    mode: str = "auto"
-
-
-@dataclass
-class Control:
-    seq: int
-    mode: str
-    steer: float
-    speed: float
-    brake: float
-    confidence: float = 1.0
-    debug: dict = field(default_factory=dict)
-    vis: np.ndarray | None = field(default=None, repr=False)
-
-    def to_header(self) -> dict:
-        return {
-            "seq": self.seq,
-            "mode": self.mode,
-            "steer": round(self.steer, 6),
-            "speed": round(self.speed, 6),
-            "brake": round(self.brake, 6),
-            "confidence": round(self.confidence, 6),
-            "debug": self.debug,
-        }
 
 
 class Pipeline:

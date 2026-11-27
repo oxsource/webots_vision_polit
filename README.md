@@ -63,23 +63,28 @@ track/scenarios/                  # E3.1/E3.2 静态、E3.3.0 动态场景（不
 tools/gen_track.py                # 从 track.json + 可选 scenario 生成世界
 server/
   config.json                     # 相机/车道/策略/安全/故障参数
-  src/main.py                     # TCP 服务、握手、日志、故障注入、可选预览
+  src/main.py                     # TCP 服务、握手、日志、故障注入、可选预览（装配）
   src/protocol.py                 # 长度前缀协议（与 client 侧保持同步）
-  src/pipeline.py                 # auto/manual + 感知/策略 + 安全门控
-  src/avoidance.py                # E3.2 空场景借道状态机
-  src/following.py                # E3.3.0 动态前车保距/停车/再起步
-  src/perception/lanes.py         # 地面 BEV、车道拟合、冷启动 bootstrap
-  src/perception/obstacles.py     # 图像颜色检测 + 地面反投影 + 跟停观测
-  src/perception/tracking.py      # E3.3.0 目标关联、测距中值、滚动距离变化率
-  src/policy/pure_pursuit.py      # Pure Pursuit + 曲率限速
+  src/pipeline.py                 # 薄编排：感知→决策→控制 + 安全门控
+  src/common/safety.py            # clamp / rate_limit 工具
+  src/perception/                 # 感知处理层
+    lanes.py                      # 地面 BEV、车道拟合、冷启动 bootstrap
+    obstacles.py                  # 图像颜色检测 + 地面反投影 + 跟停观测
+    tracking.py                   # 目标关联、测距中值、滚动距离变化率
+    radar.py                      # 雷达+相机融合原型
+  src/decision/                   # 决策层
+    avoidance.py                  # E3.2 空场景借道状态机
+    following.py                  # E3.3.0 动态前车保距/停车/再起步
+  src/control/                    # 控制/输出层
+    pure_pursuit.py               # Pure Pursuit + 曲率限速
+    types.py                      # Control / TeleopCommand 输出类型
+  src/eval/                       # 评测（仅主程序/tools 用，不进控制）
+    track.py                      # 环道几何 + GPS 真值投影
+    logger.py                     # JSONL/预览/叠加图/指标
   src/faults.py                   # blur/noise/darken/occlude/black/missing/freeze
-  src/track.py                    # 环道几何 + GPS 真值投影（仅评测）
-  src/safety.py
   src/teleop.py
-  src/logger.py
   tools/replay.py                 # 回放回归
   tools/perception_audit.py       # 单目/雷达测距、测速、TTC 离线审计
-  src/perception/radar.py         # 雷达+相机融合原型
   tests/                          # 125 个单测
 Makefile                          # check/smoke/regression/demo/radar/perception-audit
 docs/
@@ -320,7 +325,7 @@ make smoke-obstacle OBSTACLE_WORLD=client/worlds/track_obstacle_cone.wbt
 E3.2 在 E3.1 跟停之上增加**受控借道**，边界是“空场景 + 左车道空闲 + 无后方来车”：
 
 - 静态车挡右车道时，前视相机确认相邻左车道 30 m 内无目标；`--avoid` 下减速、向左偏移 3.5 m、通过 blocker、再回右车道。
-- [server/src/avoidance.py](server/src/avoidance.py)：`cruise → shift → pass → return` 状态机；默认关闭，E3.1 场景仍只跟停。
+- [server/src/decision/avoidance.py](server/src/decision/avoidance.py)：`cruise → shift → pass → return` 状态机；默认关闭，E3.1 场景仍只跟停。
 - 目标左车道由第二个 `LaneDetector` 跟踪，每次借道开始时重置；主检测器继续跟踪右车道，完成后再 handover。
 - 借道期间用 ego 半宽 + 近距宽度裁剪 + 曲率上限判断实际路径间距，避免跨中心虚线时主模型抖动或检测框裁切导致误停。
 - `track/scenarios/e32_static_avoid.json` 生成 `client/worlds/track_obstacle_avoid.wbt`；基础 `track.wbt` 和 E3.1 场景不受影响。
@@ -351,7 +356,7 @@ make regression-avoid
 E3.3.0 在静态障碍物基线上加入**单目动态前车**：前车在 ego lane 前方巡航、停车、再起步，自车需要稳定跟车并停在其后。
 
 - [server/src/perception/tracking.py](server/src/perception/tracking.py)：按 kind + 前向/横向门限关联检测，输出 track id、短时中值距离和 0.8 s 滚动距离变化率；距离变化率只用于诊断，不作为控制前馈。
-- [server/src/following.py](server/src/following.py)：`desired = 10 m + 1.5 s × v_ego`，目标速度 `0.6 × (gap - desired)`；间距不足时锁存 `hold`，目标速度回到 2.0 m/s 以上才解除，避免检测抖动导致反复停车。
+- [server/src/decision/following.py](server/src/decision/following.py)：`desired = 10 m + 1.5 s × v_ego`，目标速度 `0.6 × (gap - desired)`；间距不足时锁存 `hold`，目标速度回到 2.0 m/s 以上才解除，避免检测抖动导致反复停车。
 - 速度目标平滑 + 前馈：发布给管线的速度上限做 EMA（`cap_filter_tau_s=0.4`）+ 加速度限幅（`cap_accel_mps2=1.2`）；雷达/融合前车（`sigma_rate` 可信）改用带前馈的 ACC 律 `v_pub = v_lead + 0.6·(gap − desired)`（`v_lead = v + range_rate`，`acc_feedforward` 默认开），把 ego 车速移出代数式、只留间距积分，从源头消掉约 1 Hz 前后窜动。单目无可信测速仍用间距律；间距律、hold/resume 与停车立即生效不改；`hold` 时平滑归零、再起步是缓坡。
 - 相机画面点头修复：相机刚性装在车身上，车身**俯仰**会带得画面上下晃。用 IMU（trace 已记 `roll/pitch/gyro`）实测 follow 高频俯仰约为纯车道保持的 1.5 倍；跟停时 `brake=1` 会带来约 0.7° 俯仰（1°≈8 px）。修复在物理层：`VisionCar.proto` 悬挂弹簧 100000→140000 N/m、阻尼 4000→9000，质心 z 0.55→0.42。实测同段 5 m/s 雷达跟车俯仰 std 0.40→0.20°、>1 Hz 分量 0.18→0.086°，最小间距 11.67 m、0 越界不变。没有把急停改成缓坡：降低 `cap_accel_mps2` 会让最小间距掉到 9 m，是用安全换舒适。
 - [client/controllers/lead_car/lead_car.py](client/controllers/lead_car/lead_car.py)：场景前车按 `track.json` 的车道中心运动，速度曲线为 0–10 s 4 m/s、13 s 停车、18–22 s 加速、之后 3.5 m/s；前车真值不进入 ego 控制。
