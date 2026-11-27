@@ -74,12 +74,16 @@ server/
   src/teleop.py
   src/logger.py
   tools/replay.py                 # 回放回归
+  tools/perception_audit.py       # 单目测距/测速离线审计（真值仅评估）
   tests/                          # 93 个单测
-Makefile                          # check/smoke/regression/demo
+Makefile                          # check/smoke/regression/demo/perception-audit
 docs/
   design.md                       # 方案设计与落地记录
   e3_obstacle_avoidance.md        # E3 双车道/障碍物设计
+  perception.md                   # 感知契约、能力矩阵与传感器选型（草案）
+  perception_audit.md             # 单目距离/距离率/TTC 实测报告
   prototypes/camera_smoke/        # 最小相机冒烟工程
+reports/perception/               # 审计输出（本地生成，不入库）
 ```
 
 ## 运行
@@ -364,7 +368,30 @@ make regression-follow
 | 400 帧跟车回放 | `steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000 |
 | 单测 | 93 个通过 |
 
-限制：只验证同车道慢速前车，不包含切入、行人、交通灯或真实交通博弈；前车依赖蓝色车身和场景约定，近距离会遮挡部分车道线，因此用较大间距和保守丢失策略。完整 TTC/自动紧急制动和真实变道仍不在本阶段范围。
+限制：只验证同车道慢速前车，不包含切入、行人、交通灯或真实交通博弈；前车依赖蓝色车身和场景约定，近距离会遮挡部分车道线，因此用较大间距和保守丢失策略。完整 TTC/自动紧急制动和真实变道仍不在本阶段范围。单目的实际误差边界见下文“感知规范与量化审计”。
+
+## 感知规范与量化审计（2026-11-27）
+
+进入 E3.3.1 之前，先用现有录制数据量化单目的实际能力，并把感知接口与能力矩阵固化成规范：
+
+- 审计工具 `server/tools/perception_audit.py`（`make perception-audit`，或 `AUDIT_RUN=... make perception-audit`）只把场景真值用于离线评估，输出逐帧 CSV、summary JSON 和图，证据在 `reports/perception/`。
+- 两条独立数据：5 m/s 黄金回放的 400 帧（真值 11.0–24.0 m）和新的 3 m/s 录制 600 帧（11.9–28.3 m）。3 m/s 那组把间距拉到 28 m，覆盖了更远的距离和弯道盲区。
+
+结果摘要（误差对前车后表面）：
+
+| 真值距离 | 单目距离 MAE | p95 |
+| --- | --- | --- |
+| 10–12 m | 0.35–1.15 m | 0.7–2.7 m |
+| 16–18 m | 1.75–2.27 m | 3.4–5.4 m |
+| 20–24 m | 2.3–2.9 m | 3.1–6.4 m |
+| 26–28 m | 2.9–3.4 m | 3.4–3.9 m |
+
+距离变化率不可用：原始逐帧差分 RMSE 12–19 m/s，跟踪输出在真实接近时只有 24–44% 的帧符号正确，仅 3–4% 的接近帧能给出 TTC 估计。另有两个结构性问题：
+
+- 4 m 关联门限小于远距逐帧跳变，同一前车会裂成多条轨迹（15–55% 的帧存在多余轨迹，27–31% 的帧处于 `lost`）。
+- 15 m 半径弯道上，前车超过约 18 m 弧长就离开 69° 水平视场（600 帧里 122 帧无检测，全部在视场外；视场内 0 丢帧）。丢失后 follower 以 3 m/s 盲目前行。
+
+结论：单目只在约 12–16 m 内可用，E3.3.0 成立是因为把间距压在 10–12 m 并配合 hold/丢失降速；它不支撑加塞/急刹所需的 20–50 m 距离与 TTC。感知契约、能力矩阵和验收指标见 [docs/perception.md](docs/perception.md)，完整数据见 [docs/perception_audit.md](docs/perception_audit.md)。E3.3.1 之前先引入雷达提供距离/距离率，相机保留横向与类别。
 
 ## 测试
 

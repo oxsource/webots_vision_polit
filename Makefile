@@ -48,12 +48,14 @@ SERVER_EXTRA ?=
 WEBOTS_LOG  ?= /tmp/vision-autopilot-webots.log
 TIMEOUT     ?= $(shell command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null)
 RUN         ?= $(shell ls -dt server/artifacts/run_*/replay_report.json 2>/dev/null | head -1 | xargs -n1 dirname 2>/dev/null)
+AUDIT_RUN   ?= $(shell ls -dt server/artifacts/run_* 2>/dev/null | head -1)
+AUDIT_OUT   ?=
 
 .PHONY: help deps compile test check gen-track gen-obstacle gen-avoid gen-follow \
         server server-manual fault record webots webots-fast demo demo-obstacle \
         demo-avoid demo-follow smoke smoke-obstacle smoke-avoid smoke-follow \
         regression regression-avoid regression-follow verify replay artifacts \
-        clean clean-artifacts
+        perception-audit clean clean-artifacts
 
 help:
 	@echo "Webots vision autopilot"
@@ -81,6 +83,7 @@ help:
 	@echo "  make fault             FAULT=black FAULT_AFTER=5 FAULT_DURATION=4"
 	@echo "  make record            server with --record-all --record-max 400"
 	@echo "  make replay            replay latest verified run (or RUN=...)"
+	@echo "  make perception-audit  quantify mono range/rate against scenario truth"
 	@echo "  make artifacts         show latest run directory"
 	@echo "  make deps              pip install -r server/requirements.txt"
 	@echo "  make clean             remove caches / Webots project metadata"
@@ -317,6 +320,11 @@ verify: check regression
 replay:
 	@test -n "$(RUN)" || { echo "no replay_report.json found; pass RUN=server/artifacts/run_..."; exit 1; }
 	@$(PYTHON) server/tools/replay.py --run $(RUN)
+
+perception-audit:
+	@test -n "$(AUDIT_RUN)" || { echo "no run found; pass AUDIT_RUN=server/artifacts/run_..."; exit 1; }
+	@$(PYTHON) server/tools/perception_audit.py --run $(AUDIT_RUN) \
+		$(if $(AUDIT_OUT),--out $(AUDIT_OUT),)
 
 artifacts:
 	@ls -dt server/artifacts/run_* 2>/dev/null | head -1 || echo "no artifacts yet"

@@ -5,6 +5,9 @@ __pycache__/
 # Runtime artifacts
 server/artifacts/
 
+# Offline audit outputs (reproduce with: make perception-audit)
+reports/perception/
+
 # Webots-generated project metadata
 *.wbproj
 *.wbproj.bak
