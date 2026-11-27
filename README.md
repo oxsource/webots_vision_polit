@@ -96,6 +96,7 @@ docs/
   perception.md                   # 感知契约、能力矩阵与传感器选型（草案）
   perception_audit.md             # 单目/雷达距离、距离率、TTC 实测报告
   radar_fusion.md                 # 雷达融合设计、约定与实测结果
+  e331_cutin_braking.md           # E3.3.1 切入/急刹设计方案（已归档，未实施）
   prototypes/camera_smoke/        # 最小相机冒烟工程
 reports/perception/               # 审计输出（本地生成，不入库）
 ```
