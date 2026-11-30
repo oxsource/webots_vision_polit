@@ -25,6 +25,7 @@
       "number_of_forward_lanes": 2,
       "center_line": {
         "type": "dashed",
+        "color": "yellow",
         "dash": 3.0,
         "gap": 6.0
       }

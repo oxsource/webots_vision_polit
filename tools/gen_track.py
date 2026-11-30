@@ -59,21 +59,26 @@ def line_solids(track: Track) -> list[str]:
     dash = max(0.5, float(center_cfg.get("dash", 3.0)))
     gap = max(0.5, float(center_cfg.get("gap", 6.0)))
     period = dash + gap
+    # A two-way centre line is yellow. Read it from config so a white dashed
+    # centre cannot come back by accident: the colour is what perception uses
+    # to tell the centre line from a lane boundary.
+    centre_name = str(center_cfg.get("color", "yellow")).lower()
+    centre_colour = ("1.0 0.72 0.05" if centre_name == "yellow"
+                     else "0.95 0.95 0.90")
     count = int(math.floor(total / spacing))
     out: list[str] = []
 
     def emit(name: str, offset: float, s: float,
-             color: tuple[float, float, float] = (0.95, 0.95, 0.90)) -> None:
+             color: str = "0.95 0.95 0.90") -> None:
         x, y, yaw, _ = track.pose(s)
         nx, ny = -math.sin(yaw), math.cos(yaw)
-        r, g, b = color
         out.append(
             "Solid {\n"
             f"  name \"{name}\"\n"
             f"  translation {x + offset * nx:.4f} {y + offset * ny:.4f} 0.011\n"
             f"  rotation 0 0 1 {yaw:.5f}\n"
             "  children [ Shape { appearance Appearance { material Material { "
-            f"diffuseColor {r} {g} {b} }} }} geometry Box {{ "
+            f"diffuseColor {color} }} }} geometry Box {{ "
             f"size {length:.2f} {track.line_width:.2f} 0.02 }} }} ]\n"
             "}"
         )
@@ -86,7 +91,7 @@ def line_solids(track: Track) -> list[str]:
         s = i * spacing
         if s % period >= dash:
             continue
-        emit(f"lane_center_{i:03d}", 0.0, s, color=(1.0, 0.72, 0.05))
+        emit(f"lane_center_{i:03d}", 0.0, s, color=centre_colour)
     return out
 
 
