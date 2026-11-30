@@ -330,11 +330,11 @@ def _resample(seg: list[list[float]], step: float = 0.5) -> list[list[float]]:
             j += 1
         span = cum[j + 1] - cum[j]
         t = 0.0 if span < 1e-9 else (dist - cum[j]) / span
+        near = seg[j] if t < 0.5 else seg[j + 1]
         out.append([
             round(seg[j][0] + (seg[j + 1][0] - seg[j][0]) * t, 3),
             round(seg[j][1] + (seg[j + 1][1] - seg[j][1]) * t, 3),
-            seg[j][2] if t < 0.5 else seg[j + 1][2],
-            seg[j][3] if t < 0.5 else seg[j + 1][3],
+            *near[2:],
         ])
         dist += step
     return out
@@ -554,6 +554,12 @@ class TracedRoad:
             kappa = hf[1] if hf else 0.0
             out.append([round(cx[0], 2), round(cy[0], 2),
                         round(math.atan2(dy, dx), 4), src[3], round(kappa, 4)])
+        # The quadratic is evaluated at the input positions, which the median
+        # can leave bunched: a 1 cm step with a 2 degree heading change is an
+        # effective curvature of 3 1/m. Sweeping the +6.2 m profile edge along
+        # that folds it back over the road -- the visible flap. Resample the
+        # fitted line to the cell size so the sweep always advances.
+        out = _resample(out, self.cell)
         return _drop_repeats(out)
 
 

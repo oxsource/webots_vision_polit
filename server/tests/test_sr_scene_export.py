@@ -10,9 +10,9 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from tools.sr_scene_export import (  # noqa: E402
-    ROAD_PROFILE, TracedRoad, _model_extent, export, load_lane_reference,
-    place_props, props_from_blocks, read_run_meta, seen_block_ids,
-    write_index,
+    ROAD_PROFILE, TracedRoad, _model_extent, _resample, export,
+    load_lane_reference, place_props, props_from_blocks, read_run_meta,
+    seen_block_ids, write_index,
 )
 
 
@@ -68,6 +68,20 @@ class SrSceneExportTests(unittest.TestCase):
                    int(math.floor(y / trace.cell)))
             trace._cells[key] = [x * n, y * n, math.cos(heading) * n,
                                  math.sin(heading) * n, float(n)]
+
+    def test_resample_preserves_fitted_fields_and_uniform_spacing(self):
+        # A 1 cm step with a heading change is an effective curvature of
+        # metres^-1; sweeping the +6.2 m profile edge over it folds the edge
+        # back across the road. The fit must come out at a uniform step.
+        fitted = [[0.0, 0.0, 0.10, 5.0, 0.02],
+                  [0.01, 0.0, 0.13, 5.0, 0.02],
+                  [1.0, 0.0, 0.10, 5.0, 0.02]]
+        out = _resample(fitted, 0.5)
+        self.assertEqual(len(out[0]), 5)  # x, y, heading, n, kappa
+        self.assertGreaterEqual(len(out), 3)
+        for a, b in zip(out, out[1:]):
+            step = math.hypot(b[0] - a[0], b[1] - a[1])
+            self.assertAlmostEqual(step, 0.5, places=2)
 
     def test_trace_keeps_drifted_lookahead_out_of_the_centreline(self):
         # A lane model that reaches metres to the side on a bend must not be
