@@ -262,19 +262,22 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(obs.valid)
         self.assertAlmostEqual(obs.e, 0.0, delta=0.1)
 
-    def test_mark_kind_reports_colour_and_leaves_style_open(self):
-        # Colour is reliable: a white boundary carries no yellow at all, and a
-        # centre line is inked in yellow on its dash.
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 90, 0), [])[1], "white")
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 77, 77), [])[1], "yellow")
-        # Style must stay unclassified. The bird's-eye view only stays sharp
-        # for ~4 m, shorter than the 9 m dash cycle, and a long enough window
-        # inverts the order (solid 0.58, dashed 0.74). Guessing would be worse
-        # than saying nothing.
-        for cover in ((100, 95, 0), (100, 40, 40), (100, 74, 0)):
-            self.assertEqual(LaneDetector._mark_kind(None, cover, [])[0], "unknown")
+    def test_mark_kind_separates_solid_from_dashed(self):
+        # Measured in the original frame over a whole dash cycle: a solid
+        # boundary fills 0.96, the dashed centre line 0.80.
+        self.assertEqual(LaneDetector._mark_kind(None, (100, 96, 0), [])[0], "solid")
+        self.assertEqual(LaneDetector._mark_kind(None, (100, 80, 80), [])[0], "dashed")
+        # Between the two it must stay unclassified rather than guess.
+        self.assertEqual(LaneDetector._mark_kind(None, (100, 86, 0), [])[0], "unknown")
         self.assertEqual(LaneDetector._mark_kind(None, None, [])[0], "unknown")
         self.assertEqual(LaneDetector._mark_kind(None, (0, 0, 0), [])[0], "unknown")
+
+    def test_mark_kind_reports_colour(self):
+        # A white boundary carries no yellow at all; a centre line is inked in
+        # yellow on its dash, so any real yellow share is enough.
+        self.assertEqual(LaneDetector._mark_kind(None, (100, 96, 0), [])[1], "white")
+        self.assertEqual(LaneDetector._mark_kind(None, (100, 80, 80), [])[1], "yellow")
+        self.assertEqual(LaneDetector._mark_kind(None, (100, 80, 20), [])[1], "yellow")
 
     def test_mark_fill_pools_over_frames(self):
         # One frame inside a dash looks fully inked; pooling with frames from

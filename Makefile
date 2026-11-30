@@ -79,7 +79,7 @@ help:
 	@echo "  make sr-record         Webots 里录 $(SR_SECONDS)s（相机识别路边景物），产物在 server/artifacts"
 	@echo "  make sr-play           导出最新 run 并在 :$(SR_PORT) 起 viewer（SR_ROAD=sensor|map）"
 	@echo ""
-	@echo "  make check             py_compile + 149 unit tests"
+	@echo "  make check             py_compile + 150 unit tests"
 	@echo "  make smoke             headless server+Webots ~12 s, prints metrics"
 	@echo "  make smoke-obstacle    static cone/car scenario, checks obstacle stop"
 	@echo "  make smoke-avoid       static car + empty adjacent lane, checks lane-change avoidance"

@@ -113,6 +113,7 @@ class GroundBEV:
             (self.cols - 1.0, 0.0),
         ], dtype=np.float32)
         self.matrix = cv2.getPerspectiveTransform(src, dst)
+        self.matrix_inv = np.linalg.inv(self.matrix)
         self._valid: np.ndarray | None = None
 
     def warp(self, frame: np.ndarray) -> np.ndarray:
@@ -335,6 +336,21 @@ class LaneDetector:
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
 
+        # The same two masks in the original frame. Dash patterns are measured
+        # here, not in the bird's-eye view: warping squeezes a line at 9 m down
+        # to a few pixels, which is too coarse to see a 6 m gap in.
+        hsv_img = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        # The frame is darker than the warped view, so this threshold is its
+        # own: reusing the BEV one drops the far end of every line.
+        white_img = cv2.inRange(hsv_img, (0, 0, self.value_min - 65),
+                                (180, self.saturation_max + 15, 255))
+        yellow_img = cv2.inRange(
+            hsv_img,
+            (self.yellow_hue[0], self.yellow_saturation_soft, self.yellow_value_soft),
+            (self.yellow_hue[1], 255, 255),
+        )
+        mark_img = cv2.bitwise_or(white_img, yellow_img)
+
         self._expire_memory(now)
         prior = self._center
         bootstrapped = False
@@ -345,7 +361,7 @@ class LaneDetector:
             prior = self._bootstrap(mask, self.bev.valid_mask(), now)
             bootstrapped = prior is not None
         left_pts, right_pts, stats = self._track(mask, prior, yellow)
-        obs = self._fit(left_pts, right_pts, stats, now, prior, mask, yellow_loose, valid_arr)
+        obs = self._fit(left_pts, right_pts, stats, now, prior, mark_img, yellow_img)
         if bootstrapped and obs.valid:
             obs.debug["bootstrap"] = float(round(self._last_boot_score, 3))
         if self.draw_debug:
@@ -519,53 +535,59 @@ class LaneDetector:
         sum_inked = sum(i for i, _ in history)
         sum_total = sum(t for _, t in history)
         fill = sum_inked / sum_total if sum_total else 0.0
-        # Style is reported as unknown on purpose. Telling a solid boundary
-        # from a dashed centre line needs to see a whole dash cycle (3 m on,
-        # 6 m off). The bird's-eye view only stays sharp for about 4 m: a
-        # window that short sits entirely inside a dash and reads as solid,
-        # and a window long enough to span the cycle is so blurred at the far
-        # end that a genuinely solid line measures 0.58 while the dashed one
-        # measures 0.74 -- the order inverts. Reporting a guess here would be
-        # worse than reporting nothing, so the fill is exposed for diagnosis
-        # and the style stays unclassified until the geometry allows it.
-        style = "unknown"
+        # Measured in the original frame over 6.5-16 m (a whole dash cycle):
+        # a solid boundary fills 0.96, the dashed centre line 0.80. The fill is
+        # higher than the nominal 0.41 duty cycle because a 5x5 probe around a
+        # sample touches the neighbouring dash, but the gap between the two is
+        # stable across the run, which is what the threshold rides on.
+        if fill >= 0.88:
+            style = "solid"
+        elif fill <= 0.85:
+            style = "dashed"
+        else:
+            style = "unknown"
         # A white boundary carries no yellow at all, while a dashed centre
         # line is only inked on its dash, so 0.5 was right on the boundary and
         # flipped with the warping. Anything with a real yellow share is yellow.
         color = "yellow" if inked and yellow_hits / inked >= 0.25 else "white"
         return style, color, fill
 
-    def _line_cover(self, coeff, mask: np.ndarray, yellow: np.ndarray | None,
-                    valid: np.ndarray | None, s_lo: float, s_hi: float,
+    def _line_cover(self, coeff, mark: np.ndarray, yellow: np.ndarray,
+                    s_lo: float, s_hi: float,
                     step: float = 0.1) -> tuple[int, int, int] | None:
-        """Walk along a fitted line and count how often it is actually inked.
+        """Walk along a fitted line **in the original image** and count ink.
 
-        Sampling at 0.1 m beats the row scan for this: the bird's-eye view is
-        squeezed towards the horizon, so a 6 m gap in a dashed line is only a
-        couple of rows up there and a 3-row band straddles it. Walking the line
-        near the car, where the view is stretched, keeps the gaps visible.
+        The bird's-eye view is the wrong place to measure a dash pattern: at
+        9 m a line is only ~4 warped pixels wide, so a 6 m gap and a solid line
+        look alike. In the 640x480 frame the same line is still a dozen pixels
+        across, which is what makes the gaps measurable.
 
-        Samples outside the bird's-eye footprint are not counted at all: on a
-        solid line they would otherwise cap the fill at ~0.8 and look dashed.
+        The lane is fitted in BEV coordinates, so each sample is mapped back
+        through the inverse homography and probed there.
         """
-        if coeff is None or mask is None or s_hi <= s_lo:
+        if coeff is None or mark is None or s_hi <= s_lo:
             return None
+        inv = self.bev.matrix_inv
+        height, width = mark.shape[:2]
         total = inked = yellow_hits = 0
         s = s_lo
         while s <= s_hi:
             y = float(np.polyval(coeff, s))
-            row = int(round(self.bev.row_of(s)))
-            col = int(round(self.bev.col_of(y)))
-            if 0 <= row < mask.shape[0] and 0 <= col < mask.shape[1]:
-                if valid is not None and not valid[row, col]:
-                    s += step
-                    continue
+            col = self.bev.col_of(y)
+            row = self.bev.row_of(s)
+            denom = inv[2, 0] * col + inv[2, 1] * row + inv[2, 2]
+            if abs(denom) < 1e-9:
+                s += step
+                continue
+            u = int(round((inv[0, 0] * col + inv[0, 1] * row + inv[0, 2]) / denom))
+            v = int(round((inv[1, 0] * col + inv[1, 1] * row + inv[1, 2]) / denom))
+            if 0 <= u < width and 0 <= v < height:
                 total += 1
-                rlo, rhi = max(0, row - 1), min(mask.shape[0], row + 2)
-                sl = slice(max(0, col - 2), min(mask.shape[1], col + 3))
-                if mask[rlo:rhi, sl].any():
+                sl = slice(max(0, u - 2), min(width, u + 3))
+                rows = slice(max(0, v - 2), min(height, v + 3))
+                if mark[rows, sl].any():
                     inked += 1
-                    if yellow is not None and yellow[rlo:rhi, sl].any():
+                    if yellow is not None and yellow[rows, sl].any():
                         yellow_hits += 1
             s += step
         return (total, inked, yellow_hits) if total else None
@@ -574,7 +596,7 @@ class LaneDetector:
              prior: np.ndarray | None = None,
              mask: np.ndarray | None = None,
              yellow: np.ndarray | None = None,
-             valid_mask: np.ndarray | None = None) -> LaneObservation:
+             ) -> LaneObservation:
         left = np.asarray(left_pts, dtype=np.float64) if left_pts else None
         right = np.asarray(right_pts, dtype=np.float64) if right_pts else None
         left_coeff = right_coeff = None
@@ -643,10 +665,11 @@ class LaneDetector:
         mark = stats.get("mark") or {}
         # Fine sampling along the fitted lines when the mask is available; the
         # row tracker's tally is the fallback for callers without one.
-        left_cover = self._line_cover(left_coeff, mask, yellow, valid_mask,
-                                      6.5, 13.0) if mask is not None else None
-        right_cover = self._line_cover(right_coeff, mask, yellow, valid_mask,
-                                       6.5, 13.0) if mask is not None else None
+        # 6.5-16 m spans a whole dash cycle, which is what the fill has to see.
+        left_cover = self._line_cover(left_coeff, mask, yellow, 6.5, 16.0) \
+            if mask is not None else None
+        right_cover = self._line_cover(right_coeff, mask, yellow, 6.5, 16.0) \
+            if mask is not None else None
         if left_cover is None and mark.get("left"):
             left_cover = (int(stats.get("rows") or 0), mark["left"][0], mark["left"][1])
         if right_cover is None and mark.get("right"):
