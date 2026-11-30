@@ -172,6 +172,14 @@ class LaneObservation:
     confidence: float = 0.0
     reference_x: float = 7.0
     rear_offset: float = 0.0
+    # What kind of marking bounds each side. A lane boundary is a white solid
+    # line; the far side of a two-way road is a yellow line, usually dashed.
+    # Reporting them separately is what lets a consumer treat a centre line as
+    # a centre line instead of an ordinary boundary.
+    left_style: str = "unknown"    # solid | dashed | unknown
+    left_color: str = "unknown"    # white | yellow | unknown
+    right_style: str = "unknown"
+    right_color: str = "unknown"
     debug: dict = field(default_factory=dict)
     vis: np.ndarray | None = field(default=None, repr=False)
 
@@ -211,6 +219,9 @@ class LaneDetector:
         search_half_width: float = 0.75,
         value_min: int = 140,
         saturation_max: int = 85,
+        yellow_hue: tuple[int, int] = (15, 40),
+        yellow_saturation_min: int = 90,
+        yellow_value_min: int = 90,
         smoothing: float = 0.55,
         memory_s: float = 0.5,
         line_bias: float = 0.0,
@@ -229,6 +240,9 @@ class LaneDetector:
         self.search_half_width = search_half_width
         self.value_min = value_min
         self.saturation_max = saturation_max
+        self.yellow_hue = yellow_hue
+        self.yellow_saturation_min = yellow_saturation_min
+        self.yellow_value_min = yellow_value_min
         self.smoothing = smoothing
         self.memory_s = memory_s
         self.line_bias = line_bias
@@ -253,6 +267,9 @@ class LaneDetector:
         self._last_bootstrap_t = -1e9
         self._last_boot_score = 0.0
         self._frame = 0
+        # Mark classification needs history: an 8 m view can sit entirely in
+        # the gap of a dashed line, so a single frame says nothing.
+        self._mark_hist: dict[str, list[tuple[int, int]]] = {"left": [], "right": []}
 
     def reset(self, initial_offset: float | None = None) -> None:
         """Drop tracking history and re-seed the initial lane-centre prior."""
@@ -264,6 +281,7 @@ class LaneDetector:
         self._last_bootstrap_t = -1e9
         self._last_boot_score = 0.0
         self._frame = 0
+        self._mark_hist = {"left": [], "right": []}
         self._initial_prior = (
             np.array([0.0, 0.0, self.initial_offset], dtype=np.float64)
             if self.start_centered else None
@@ -279,12 +297,24 @@ class LaneDetector:
 
         bev = self.bev.warp(bgr)
         hsv = cv2.cvtColor(bev, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(
+        # Two masks: white markings (bright, unsaturated) and yellow ones
+        # (bright, saturated, in the yellow hue band). Tracking runs on their
+        # union; the split is kept so each line can be classified afterwards.
+        white = cv2.inRange(
             hsv,
             (0, 0, self.value_min),
             (180, self.saturation_max, 255),
         )
-        mask[self.bev.valid_mask() == 0] = 0
+        yellow = cv2.inRange(
+            hsv,
+            (self.yellow_hue[0], self.yellow_saturation_min, self.yellow_value_min),
+            (self.yellow_hue[1], 255, 255),
+        )
+        valid_arr = self.bev.valid_mask()
+        valid = valid_arr == 0
+        white[valid] = 0
+        yellow[valid] = 0
+        mask = cv2.bitwise_or(white, yellow)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
 
         self._expire_memory(now)
@@ -296,8 +326,8 @@ class LaneDetector:
         elif prior is None:
             prior = self._bootstrap(mask, self.bev.valid_mask(), now)
             bootstrapped = prior is not None
-        left_pts, right_pts, stats = self._track(mask, prior)
-        obs = self._fit(left_pts, right_pts, stats, now, prior)
+        left_pts, right_pts, stats = self._track(mask, prior, yellow)
+        obs = self._fit(left_pts, right_pts, stats, now, prior, mask, yellow, valid_arr)
         if bootstrapped and obs.valid:
             obs.debug["bootstrap"] = float(round(self._last_boot_score, 3))
         if self.draw_debug:
@@ -374,13 +404,15 @@ class LaneDetector:
         self._last_boot_score = float(best_score)
         return best
 
-    def _track(self, mask: np.ndarray, prior: np.ndarray | None = None):
+    def _track(self, mask: np.ndarray, prior: np.ndarray | None = None,
+               yellow: np.ndarray | None = None):
         step = 2
         r_near = int(round(self.bev.row_of(self.s_min)))
         r_far = int(round(self.bev.row_of(self.s_max)))
         rows = list(range(r_near, r_far, -step))
         if not rows:
-            return [], [], {"rows": 0, "both": 0, "left": 0, "right": 0}
+            return [], [], {"rows": 0, "both": 0, "left": 0, "right": 0,
+                            "mark": {"left": [0, 0], "right": [0, 0]}}
 
         s_values = [self.bev.s_of(r) for r in rows]
         prior = prior if prior is not None else self._center
@@ -395,6 +427,10 @@ class LaneDetector:
             "right": [y0 - self.lane_width / 2.0, slope0],
         }
         points = {"left": [], "right": []}
+        # [hits, of_which_yellow] per side: hits/rows is the mark's fill along
+        # the view (solid ~1.0, dashed ~dash/(dash+gap)), and the yellow share
+        # separates a centre line from a plain boundary.
+        tally = {"left": [0, 0], "right": [0, 0]}
         both = 0
         half = self.search_half_width
         ds = step * self.bev.res
@@ -425,6 +461,15 @@ class LaneDetector:
                     track[side] = [y, slope]
                     points[side].append((s, y))
                     measured[side] = True
+                    tally[side][0] += 1
+                    if yellow is not None and yellow.size:
+                        col = int(round(self.bev.col_of(y)))
+                        rlo = max(0, row - 1)
+                        rhi = min(yellow.shape[0], row + 2)
+                        clo = max(0, col - 2)
+                        chi = min(yellow.shape[1], col + 3)
+                        if yellow[rlo:rhi, clo:chi].any():
+                            tally[side][1] += 1
                 else:
                     track[side] = [pred, slope * 0.98]
             if len(measured) == 2:
@@ -433,10 +478,82 @@ class LaneDetector:
         return points["left"], points["right"], {
             "rows": len(rows), "both": both,
             "left": len(points["left"]), "right": len(points["right"]),
+            "mark": tally,
         }
 
+    def _mark_kind(self, cover: tuple[int, int, int] | None,
+                   history: list[tuple[int, int]]) -> tuple[str, str, float]:
+        """Classify one side's marking from accumulated fill and yellow share.
+
+        Fill is how much of the fitted line was actually inked. The view is
+        only ~2.7 m deep where the row scan looks, shorter than a dash cycle
+        (3 m on, 6 m off), so a single frame that lands inside a dash reads as
+        a solid line. Pooling over the wheel is what makes the duty cycle show
+        up: at 5 m/s and 20 Hz, 60 frames span 15 m, over a whole dash cycle.
+        """
+        if not cover or cover[0] <= 0:
+            return "unknown", "unknown", 0.0
+        total, inked, yellow_hits = cover
+        history.append((inked, total))
+        # 60 frames at 5 m/s and 20 Hz spans 15 m, longer than the 9 m dash
+        # cycle, so the pooled fill really is the duty cycle.
+        del history[:-60]
+        sum_inked = sum(i for i, _ in history)
+        sum_total = sum(t for _, t in history)
+        fill = sum_inked / sum_total if sum_total else 0.0
+        # Thresholds come from measurement, not from the dash duty cycle:
+        # a solid boundary reads ~0.90 (the far end of the walk is blurred by
+        # perspective, so it never reaches 1.0) and the dashed centre line
+        # reads ~0.77. The gap between them is stable across the run.
+        if fill >= 0.88:
+            style = "solid"
+        elif fill <= 0.82:
+            style = "dashed"
+        else:
+            style = "unknown"
+        color = "yellow" if inked and yellow_hits / inked >= 0.5 else "white"
+        return style, color, fill
+
+    def _line_cover(self, coeff, mask: np.ndarray, yellow: np.ndarray | None,
+                    valid: np.ndarray | None, s_lo: float, s_hi: float,
+                    step: float = 0.1) -> tuple[int, int, int] | None:
+        """Walk along a fitted line and count how often it is actually inked.
+
+        Sampling at 0.1 m beats the row scan for this: the bird's-eye view is
+        squeezed towards the horizon, so a 6 m gap in a dashed line is only a
+        couple of rows up there and a 3-row band straddles it. Walking the line
+        near the car, where the view is stretched, keeps the gaps visible.
+
+        Samples outside the bird's-eye footprint are not counted at all: on a
+        solid line they would otherwise cap the fill at ~0.8 and look dashed.
+        """
+        if coeff is None or mask is None or s_hi <= s_lo:
+            return None
+        total = inked = yellow_hits = 0
+        s = s_lo
+        while s <= s_hi:
+            y = float(np.polyval(coeff, s))
+            row = int(round(self.bev.row_of(s)))
+            col = int(round(self.bev.col_of(y)))
+            if 0 <= row < mask.shape[0] and 0 <= col < mask.shape[1]:
+                if valid is not None and not valid[row, col]:
+                    s += step
+                    continue
+                total += 1
+                rlo, rhi = max(0, row - 1), min(mask.shape[0], row + 2)
+                sl = slice(max(0, col - 2), min(mask.shape[1], col + 3))
+                if mask[rlo:rhi, sl].any():
+                    inked += 1
+                    if yellow is not None and yellow[rlo:rhi, sl].any():
+                        yellow_hits += 1
+            s += step
+        return (total, inked, yellow_hits) if total else None
+
     def _fit(self, left_pts, right_pts, stats: dict, now: float,
-             prior: np.ndarray | None = None) -> LaneObservation:
+             prior: np.ndarray | None = None,
+             mask: np.ndarray | None = None,
+             yellow: np.ndarray | None = None,
+             valid_mask: np.ndarray | None = None) -> LaneObservation:
         left = np.asarray(left_pts, dtype=np.float64) if left_pts else None
         right = np.asarray(right_pts, dtype=np.float64) if right_pts else None
         left_coeff = right_coeff = None
@@ -502,6 +619,22 @@ class LaneDetector:
         rear = _rear_offset(e, psi, kappa, self.reference_x)
         if both and abs(rear) > 1.5:
             conf *= 0.5
+        mark = stats.get("mark") or {}
+        # Fine sampling along the fitted lines when the mask is available; the
+        # row tracker's tally is the fallback for callers without one.
+        left_cover = self._line_cover(left_coeff, mask, yellow, valid_mask,
+                                      6.5, 13.0) if mask is not None else None
+        right_cover = self._line_cover(right_coeff, mask, yellow, valid_mask,
+                                       6.5, 13.0) if mask is not None else None
+        if left_cover is None and mark.get("left"):
+            left_cover = (int(stats.get("rows") or 0), mark["left"][0], mark["left"][1])
+        if right_cover is None and mark.get("right"):
+            right_cover = (int(stats.get("rows") or 0), mark["right"][0], mark["right"][1])
+        left_style, left_color, left_cover_v = self._mark_kind(
+            left_cover, self._mark_hist["left"])
+        right_style, right_color, right_cover_v = self._mark_kind(
+            right_cover, self._mark_hist["right"])
+
         obs = LaneObservation(
             valid=True,
             e=e,
@@ -510,6 +643,10 @@ class LaneDetector:
             confidence=conf,
             reference_x=self.reference_x,
             rear_offset=rear,
+            left_style=left_style,
+            left_color=left_color,
+            right_style=right_style,
+            right_color=right_color,
             debug={
                 "rear_offset": round(rear, 3),
                 "width": round(width_est, 3),
@@ -518,6 +655,10 @@ class LaneDetector:
                 "rms": round(0.5 * (left_rms + right_rms), 4)
                 if both else round(min(left_rms, right_rms), 4),
                 "sides": "both" if both else ("left" if left_coeff is not None else "right"),
+                "markings": {
+                    "left": [left_style, left_color, round(left_cover_v, 2)],
+                    "right": [right_style, right_color, round(right_cover_v, 2)],
+                },
             },
         )
         return obs

@@ -261,3 +261,27 @@ class BootstrapTests(unittest.TestCase):
             prior=np.array([0.0, 0.0, 0.0]))
         self.assertTrue(obs.valid)
         self.assertAlmostEqual(obs.e, 0.0, delta=0.1)
+
+    def test_mark_kind_separates_solid_dashed_and_colour(self):
+        # Fill thresholds come from measured values: a solid boundary reads
+        # ~0.90, the dashed centre line ~0.77.
+        style, colour, _ = LaneDetector._mark_kind(None, (100, 90, 0), [])
+        self.assertEqual((style, colour), ("solid", "white"))
+        style, colour, _ = LaneDetector._mark_kind(None, (100, 77, 77), [])
+        self.assertEqual((style, colour), ("dashed", "yellow"))
+        # Anything in between must stay unclassified rather than be guessed.
+        style, _, _ = LaneDetector._mark_kind(None, (100, 85, 0), [])
+        self.assertEqual(style, "unknown")
+        # No samples at all is not a classification either.
+        self.assertEqual(LaneDetector._mark_kind(None, None, [])[0], "unknown")
+        self.assertEqual(LaneDetector._mark_kind(None, (0, 0, 0), [])[0], "unknown")
+
+    def test_mark_history_pools_over_the_dash_cycle(self):
+        # One frame inside a dash looks solid; pooling with frames from the gap
+        # must bring the fill down to the dashed range.
+        history = []
+        for inked in (55, 0, 55, 0):          # 3 m on, 6 m off, roughly
+            LaneDetector._mark_kind(None, (55, inked, 0), history)
+        style, _, fill = LaneDetector._mark_kind(None, (55, 0, 0), history)
+        self.assertEqual(style, "dashed")
+        self.assertLess(fill, 0.6)

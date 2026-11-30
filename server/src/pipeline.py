@@ -295,6 +295,9 @@ class Pipeline:
             "e": round(obs.e, 4),
             "psi": round(obs.psi, 4),
             "confidence": round(obs.confidence, 3),
+            # What kind of mark bounds each side: a lane edge is white solid,
+            # a centre line is yellow and usually dashed.
+            "markings": obs.debug.get("markings"),
         }
         if target_obs is not None:
             debug["target_lane"] = {

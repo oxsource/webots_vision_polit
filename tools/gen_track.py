@@ -42,7 +42,9 @@ def line_solids(track: Track) -> list[str]:
     """Solid outer boundaries plus the dashed centre line.
 
     Lane 0 is the rightmost lane. Both lane centres are unmarked; the two
-    outer lines and the centre line are the only white markings.
+    outer lines are white and the centre line is yellow, as on a two-way road.
+    That colour is what lets perception tell a lane boundary from a centre
+    line, so it must be in the world to be perceivable at all.
     """
     total = track.length
     spacing = 0.9
@@ -60,16 +62,18 @@ def line_solids(track: Track) -> list[str]:
     count = int(math.floor(total / spacing))
     out: list[str] = []
 
-    def emit(name: str, offset: float, s: float) -> None:
+    def emit(name: str, offset: float, s: float,
+             color: tuple[float, float, float] = (0.95, 0.95, 0.90)) -> None:
         x, y, yaw, _ = track.pose(s)
         nx, ny = -math.sin(yaw), math.cos(yaw)
+        r, g, b = color
         out.append(
             "Solid {\n"
             f"  name \"{name}\"\n"
             f"  translation {x + offset * nx:.4f} {y + offset * ny:.4f} 0.011\n"
             f"  rotation 0 0 1 {yaw:.5f}\n"
             "  children [ Shape { appearance Appearance { material Material { "
-            "diffuseColor 0.95 0.95 0.90 } } geometry Box { "
+            f"diffuseColor {r} {g} {b} }} }} geometry Box {{ "
             f"size {length:.2f} {track.line_width:.2f} 0.02 }} }} ]\n"
             "}"
         )
@@ -82,7 +86,7 @@ def line_solids(track: Track) -> list[str]:
         s = i * spacing
         if s % period >= dash:
             continue
-        emit(f"lane_center_{i:03d}", 0.0, s)
+        emit(f"lane_center_{i:03d}", 0.0, s, color=(1.0, 0.72, 0.05))
     return out
 
 

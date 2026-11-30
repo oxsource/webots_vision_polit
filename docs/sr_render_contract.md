@@ -205,7 +205,7 @@ make sr-export SR_RUN=... SR_SCORE=1
 - [ ] `props` 由导出器给出，渲染器不改位置/间距/朝向
 - [ ] 同一 seed 的 `props` 逐项一致
 - [ ] `meta.truth_fed_back == false` 且 `meta.pose` 有标注
-- [ ] `make check` 147 用例通过
+- [ ] `make check` 149 用例通过
 
 锁定契约的测试（新渲染器接入时这些必须仍然绿）：
 
