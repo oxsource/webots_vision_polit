@@ -4015,6 +4015,158 @@ SpeedLimitSign {
   signBoards [ SpeedLimitPanel { signImage "../protos/traffic/textures/signs/us/speed_limit_30.jpg" translation 0.023 0 0 } ]
 }
 
+# Crosswalks, stop lines and lane arrows
+Solid {
+  name "crosswalk_38_0"
+  translation 4.5000 12.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_38_1"
+  translation 4.5000 13.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_38_2"
+  translation 4.5000 14.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_38_3"
+  translation 4.5000 15.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_38_4"
+  translation 4.5000 16.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_38_5"
+  translation 4.5000 17.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_38_6"
+  translation 4.5000 18.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "stopline_38"
+  translation 2.4000 15.0000 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.40 7.00 0.02 } } ]
+}
+Solid {
+  name "crosswalk_152_0"
+  translation -1.3761 -12.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_152_1"
+  translation -1.3761 -13.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_152_2"
+  translation -1.3761 -14.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_152_3"
+  translation -1.3761 -15.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_152_4"
+  translation -1.3761 -16.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_152_5"
+  translation -1.3761 -17.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "crosswalk_152_6"
+  translation -1.3761 -18.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 3.00 0.45 0.02 } } ]
+}
+Solid {
+  name "stopline_152"
+  translation 0.7239 -15.0000 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.40 7.00 0.02 } } ]
+}
+Solid {
+  name "arrow_20_shaft"
+  translation -14.1000 13.2500 0.011
+  rotation 0 0 1 0.00000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 1.80 0.30 0.02 } } ]
+}
+Solid {
+  name "arrow_20_left"
+  translation -13.0000 13.5800 0.011
+  rotation 0 0 1 0.65000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.90 0.28 0.02 } } ]
+}
+Solid {
+  name "arrow_20_right"
+  translation -13.0000 12.9200 0.011
+  rotation 0 0 1 -0.65000
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.90 0.28 0.02 } } ]
+}
+Solid {
+  name "arrow_130_shaft"
+  translation 21.2239 -13.2500 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 1.80 0.30 0.02 } } ]
+}
+Solid {
+  name "arrow_130_left"
+  translation 20.1239 -13.5800 0.011
+  rotation 0 0 1 3.79159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.90 0.28 0.02 } } ]
+}
+Solid {
+  name "arrow_130_right"
+  translation 20.1239 -12.9200 0.011
+  rotation 0 0 1 2.49159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.90 0.28 0.02 } } ]
+}
+Solid {
+  name "arrow_168_shaft"
+  translation -16.7761 -13.2500 0.011
+  rotation 0 0 1 3.14159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 1.80 0.30 0.02 } } ]
+}
+Solid {
+  name "arrow_168_left"
+  translation -17.8761 -13.5800 0.011
+  rotation 0 0 1 3.79159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.90 0.28 0.02 } } ]
+}
+Solid {
+  name "arrow_168_right"
+  translation -17.8761 -12.9200 0.011
+  rotation 0 0 1 2.49159
+  children [ Shape { appearance Appearance { material Material { diffuseColor 0.95 0.95 0.90 } } geometry Box { size 0.90 0.28 0.02 } } ]
+}
+
 # Roadside blocks: simple recognisable solids only. The viewer replaces
 # them with the detailed kit model named in each solid's `model` field.
 Solid {

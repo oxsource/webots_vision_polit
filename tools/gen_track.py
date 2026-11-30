@@ -90,6 +90,68 @@ def line_solids(track: Track) -> list[str]:
     return out
 
 
+def marking_blocks(track: Track) -> list[str]:
+    """Crosswalks, stop lines and lane arrows.
+
+    A lane model only describes longitudinal lines. These shapes are neither
+    longitudinal nor uniform, and they carry meaning: a crossing is a place to
+    yield, an arrow is a mandatory direction. Flat boxes like the lane lines,
+    so the same bright-marking mask picks them up.
+
+    The loop has no junction, so the crosswalks are mid-block pedestrian
+    crossings on the straights, which is what an unsignalised crossing looks
+    like anyway.
+    """
+    scenery = track.scenery if isinstance(track.scenery, dict) else {}
+    cfg = scenery.get("markings")
+    if not isinstance(cfg, dict):
+        return []
+    road = scenery.get("road") if isinstance(scenery.get("road"), dict) else {}
+    span = float(road.get("crosswalk_span", 7.0))
+    lane_w = track.lane_width
+    white = "0.95 0.95 0.90"
+    z = 0.011
+    out: list[str] = []
+
+    def flat(name: str, s: float, lateral: float, sx: float, sy: float,
+             angle: float = 0.0, colour: str = white) -> None:
+        x, y, yaw, _ = track.pose(s)
+        nx, ny = -math.sin(yaw), math.cos(yaw)
+        out.append(
+            "Solid {\n"
+            f"  name \"{name}\"\n"
+            f"  translation {x + lateral * nx:.4f} {y + lateral * ny:.4f} {z}\n"
+            f"  rotation 0 0 1 {yaw + angle:.5f}\n"
+            "  children [ Shape { appearance Appearance { material Material { "
+            f"diffuseColor {colour} }} }} geometry Box {{ "
+            f"size {sx:.2f} {sy:.2f} 0.02 }} }} ]\n"
+            "}"
+        )
+
+    for raw in cfg.get("crosswalks", []):
+        s0 = float(raw)
+        # Zebra stripes run along the road and are spaced across it.
+        stripes = 7
+        pitch = span / stripes
+        width = min(0.45, pitch * 0.45)
+        for i in range(stripes):
+            lateral = -span / 2.0 + pitch * (i + 0.5)
+            flat(f"crosswalk_{int(s0)}_{i}", s0 + 1.5, lateral, 3.0, width)
+        # Stop line before the crossing, across both lanes.
+        flat(f"stopline_{int(s0)}", s0 - 0.6, 0.0, 0.4, span)
+
+    for arrow in cfg.get("arrows", []):
+        if not isinstance(arrow, dict):
+            continue
+        s0 = float(arrow.get("s", 0.0))
+        lane = int(arrow.get("lane", 0))
+        lateral = -lane_w / 2.0 if lane == 0 else lane_w / 2.0
+        flat(f"arrow_{int(s0)}_shaft", s0 + 0.9, lateral, 1.8, 0.30)
+        flat(f"arrow_{int(s0)}_left", s0 + 2.0, lateral + 0.33, 0.9, 0.28, 0.65)
+        flat(f"arrow_{int(s0)}_right", s0 + 2.0, lateral - 0.33, 0.9, 0.28, -0.65)
+    return out
+
+
 def _pose_at(track: Track, s: float, side: str, offset: float) -> tuple[float, float, float]:
     x, y, yaw, _ = track.pose(s)
     lateral = offset if side == "left" else -offset
@@ -633,6 +695,9 @@ def build_world(track: Track, scenario: dict | None = None) -> str:
         "",
         "# Roadside traffic signs",
         *sign_blocks(track),
+        "",
+        "# Crosswalks, stop lines and lane arrows",
+        *marking_blocks(track),
         "",
         "# Roadside blocks: simple recognisable solids only. The viewer replaces",
         "# them with the detailed kit model named in each solid's `model` field.",

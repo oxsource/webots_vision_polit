@@ -219,9 +219,13 @@ class LaneDetector:
         search_half_width: float = 0.75,
         value_min: int = 140,
         saturation_max: int = 85,
-        yellow_hue: tuple[int, int] = (15, 40),
+        yellow_hue: tuple[int, int] = (12, 45),
         yellow_saturation_min: int = 90,
         yellow_value_min: int = 90,
+        # Loose thresholds for measuring only: warping bleaches the paint, so
+        # a strict mask reports the yellow centre line as white.
+        yellow_saturation_soft: int = 55,
+        yellow_value_soft: int = 70,
         smoothing: float = 0.55,
         memory_s: float = 0.5,
         line_bias: float = 0.0,
@@ -243,6 +247,8 @@ class LaneDetector:
         self.yellow_hue = yellow_hue
         self.yellow_saturation_min = yellow_saturation_min
         self.yellow_value_min = yellow_value_min
+        self.yellow_saturation_soft = yellow_saturation_soft
+        self.yellow_value_soft = yellow_value_soft
         self.smoothing = smoothing
         self.memory_s = memory_s
         self.line_bias = line_bias
@@ -314,8 +320,20 @@ class LaneDetector:
         valid = valid_arr == 0
         white[valid] = 0
         yellow[valid] = 0
+        # Two yellow masks on purpose. Tracking uses the strict one: a loose
+        # threshold lets desaturated road pixels in, which drags the search
+        # onto the wrong column. Measuring uses the loose one, because warping
+        # bleaches the paint and the strict mask then misses the centre line.
+        yellow_loose = cv2.inRange(
+            hsv,
+            (self.yellow_hue[0], self.yellow_saturation_soft, self.yellow_value_soft),
+            (self.yellow_hue[1], 255, 255),
+        )
+        yellow_loose[valid] = 0
         mask = cv2.bitwise_or(white, yellow)
+        ink = cv2.bitwise_or(white, yellow_loose)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
 
         self._expire_memory(now)
         prior = self._center
@@ -327,7 +345,7 @@ class LaneDetector:
             prior = self._bootstrap(mask, self.bev.valid_mask(), now)
             bootstrapped = prior is not None
         left_pts, right_pts, stats = self._track(mask, prior, yellow)
-        obs = self._fit(left_pts, right_pts, stats, now, prior, mask, yellow, valid_arr)
+        obs = self._fit(left_pts, right_pts, stats, now, prior, mask, yellow_loose, valid_arr)
         if bootstrapped and obs.valid:
             obs.debug["bootstrap"] = float(round(self._last_boot_score, 3))
         if self.draw_debug:
@@ -501,17 +519,20 @@ class LaneDetector:
         sum_inked = sum(i for i, _ in history)
         sum_total = sum(t for _, t in history)
         fill = sum_inked / sum_total if sum_total else 0.0
-        # Thresholds come from measurement, not from the dash duty cycle:
-        # a solid boundary reads ~0.90 (the far end of the walk is blurred by
-        # perspective, so it never reaches 1.0) and the dashed centre line
-        # reads ~0.77. The gap between them is stable across the run.
-        if fill >= 0.88:
-            style = "solid"
-        elif fill <= 0.82:
-            style = "dashed"
-        else:
-            style = "unknown"
-        color = "yellow" if inked and yellow_hits / inked >= 0.5 else "white"
+        # Style is reported as unknown on purpose. Telling a solid boundary
+        # from a dashed centre line needs to see a whole dash cycle (3 m on,
+        # 6 m off). The bird's-eye view only stays sharp for about 4 m: a
+        # window that short sits entirely inside a dash and reads as solid,
+        # and a window long enough to span the cycle is so blurred at the far
+        # end that a genuinely solid line measures 0.58 while the dashed one
+        # measures 0.74 -- the order inverts. Reporting a guess here would be
+        # worse than reporting nothing, so the fill is exposed for diagnosis
+        # and the style stays unclassified until the geometry allows it.
+        style = "unknown"
+        # A white boundary carries no yellow at all, while a dashed centre
+        # line is only inked on its dash, so 0.5 was right on the boundary and
+        # flipped with the warping. Anything with a real yellow share is yellow.
+        color = "yellow" if inked and yellow_hits / inked >= 0.25 else "white"
         return style, color, fill
 
     def _line_cover(self, coeff, mask: np.ndarray, yellow: np.ndarray | None,
