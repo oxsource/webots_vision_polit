@@ -67,6 +67,7 @@
     <button id="btn-play">暂停</button>
     <button id="btn-speed">1×</button>
     <button id="btn-lane" class="active">车道带</button>
+    <button id="btn-range" class="active">局部路面</button>
   </div>
   <div id="legend" class="panel">
     <span class="dot" style="background:#5ad1ff"></span>车
@@ -78,8 +79,11 @@
     <span class="dot" style="background:#e8f4ff;opacity:.7"></span>感知车道带
     <span class="dot" style="background:#4fc3ff;opacity:.6;margin-left:10px"></span>相机覆盖
     <span class="dot" style="background:#b18cff;opacity:.6;margin-left:10px"></span>雷达覆盖
+    <br />
+    <span class="dot" style="background:#39434f"></span>感知重建路面（越亮表示观测次数越多）
   </div>
   <div id="bottom-left" class="panel">
+    <div class="row"><span class="k">road</span><span class="v" id="hud-road">—</span></div>
     <div class="row"><span class="k">mode</span><span class="v" id="hud-mode">—</span></div>
     <div class="row"><span class="k">speed</span><span class="v" id="hud-speed">—</span></div>
     <div class="row"><span class="k">target</span><span class="v" id="hud-target">—</span></div>

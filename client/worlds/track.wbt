@@ -4015,7 +4015,441 @@ SpeedLimitSign {
   signBoards [ SpeedLimitPanel { signImage "../protos/traffic/textures/signs/us/speed_limit_30.jpg" translation 0.023 0 0 } ]
 }
 
+# Roadside blocks: simple recognisable solids only. The viewer replaces
+# them with the detailed kit model named in each solid's `model` field.
+Solid {
+  translation -22.000 26.971 4.000
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_0"
+  model "residencial/casas_geminadas#0"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation 4.000 2.816 4.000
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_1"
+  model "residencial/casa_simples#1"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation 30.000 26.217 4.000
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_2"
+  model "publicos/escola#2"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation 38.664 0.632 4.000
+  rotation 0 0 1 -1.40000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_3"
+  model "publicos/biblioteca#3"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation 35.216 -26.173 4.000
+  rotation 0 0 1 -3.13333
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_4"
+  model "publicos/escola#4"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation 9.124 -3.356 4.000
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_5"
+  model "residencial/casa_sobrado#5"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation -16.876 -27.301 4.000
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_6"
+  model "residencial/casa_sobrado#6"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation -36.643 -2.836 4.000
+  rotation 0 0 1 2.61652
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_7"
+  model "publicos/escola#7"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation -56.076 17.310 4.000
+  rotation 0 0 1 0.88319
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.62 0.58 0.54 roughness 1 metalness 0 }
+      geometry Box { size 10.0 10.0 8.0 }
+    }
+  ]
+  name "block_8"
+  model "publicos/biblioteca#8"
+  recognitionColors [ 0.62 0.58 0.54 ]
+}
+Solid {
+  translation -27.500 24.371 3.500
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_9"
+  model "vegetacao/araucaria#9"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation -12.500 4.108 3.500
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_10"
+  model "vegetacao/ipe_amarelo#10"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation 2.500 26.843 3.500
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_11"
+  model "vegetacao/ipe_amarelo#11"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation 17.500 4.243 3.500
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_12"
+  model "vegetacao/araucaria#12"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation 32.500 26.929 3.500
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_13"
+  model "vegetacao/araucaria#13"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation 38.205 2.912 3.500
+  rotation 0 0 1 -0.83333
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_14"
+  model "vegetacao/araucaria#14"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation 36.689 -5.305 3.500
+  rotation 0 0 1 -2.83333
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_15"
+  model "vegetacao/araucaria#15"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation 24.624 -25.713 3.500
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_16"
+  model "vegetacao/ipe_amarelo#16"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation 9.624 -3.552 3.500
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_17"
+  model "vegetacao/araucaria#17"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation -5.376 -24.309 3.500
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_18"
+  model "vegetacao/ipe_amarelo#18"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation -20.376 -4.083 3.500
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_19"
+  model "vegetacao/buriti#19"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation -35.609 -24.285 3.500
+  rotation 0 0 1 3.11652
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_20"
+  model "vegetacao/ipe_amarelo#20"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation -39.968 -3.016 3.500
+  rotation 0 0 1 2.11652
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_21"
+  model "vegetacao/araucaria#21"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation -35.524 4.480 3.500
+  rotation 0 0 1 0.11652
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.25 0.45 0.2 roughness 1 metalness 0 }
+      geometry Box { size 4.0 4.0 7.0 }
+    }
+  ]
+  name "block_22"
+  model "vegetacao/ipe_amarelo#22"
+  recognitionColors [ 0.25 0.45 0.2 ]
+}
+Solid {
+  translation -21.000 20.171 4.000
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_23"
+  model "mobiliario/poste_luz#23"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation 7.000 9.814 4.000
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_24"
+  model "mobiliario/poste_luz#24"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation 35.000 20.145 4.000
+  rotation 0 0 1 -0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_25"
+  model "mobiliario/poste_luz#25"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation 44.262 -2.823 4.000
+  rotation 0 0 1 -1.86667
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_26"
+  model "mobiliario/poste_luz#26"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation 26.124 -20.033 4.000
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_27"
+  model "mobiliario/poste_luz#27"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation -1.876 -9.790 4.000
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_28"
+  model "mobiliario/poste_luz#28"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation -29.876 -20.292 4.000
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_29"
+  model "mobiliario/poste_luz#29"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation -44.746 -0.446 4.000
+  rotation 0 0 1 1.61652
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.4 0.42 0.45 roughness 1 metalness 0 }
+      geometry Box { size 0.4 0.4 8.0 }
+    }
+  ]
+  name "block_30"
+  model "mobiliario/poste_luz#30"
+  recognitionColors [ 0.4 0.42 0.45 ]
+}
+Solid {
+  translation 20.000 20.647 1.800
+  rotation 0 0 1 0.00000
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.15 0.15 0.18 roughness 1 metalness 0 }
+      geometry Box { size 0.8 0.8 3.6 }
+    }
+  ]
+  name "block_31"
+  model "mobiliario/semaforo#31"
+  recognitionColors [ 0.15 0.15 0.18 ]
+}
+Solid {
+  translation -12.876 -9.334 1.800
+  rotation 0 0 1 3.14159
+  children [
+    Shape {
+      appearance PBRAppearance { baseColor 0.15 0.15 0.18 roughness 1 metalness 0 }
+      geometry Box { size 0.8 0.8 3.6 }
+    }
+  ]
+  name "block_32"
+  model "mobiliario/semaforo#32"
+  recognitionColors [ 0.15 0.15 0.18 ]
+}
+
 # Scenario-only static obstacles
+
+# Scenario actors driven by local controllers
 
 VisionCar {
   translation -20.000 13.250 0.4

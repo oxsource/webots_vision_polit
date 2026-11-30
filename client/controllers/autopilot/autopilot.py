@@ -205,6 +205,22 @@ def main() -> None:
         raise RuntimeError(f"camera device not found: {config['devices']['camera']}")
     camera.enable(period_ms)
     width, height = camera.getWidth(), camera.getHeight()
+    # Roadside blocks carry a `model` string; recognition is the only channel
+    # that tells us "the camera actually saw this one". Without it the viewer
+    # would draw scenery the car never looked at.
+    try:
+        recognition = bool(camera.hasRecognition())
+    except Exception:
+        recognition = False
+    if recognition:
+        try:
+            # Having the Recognition node is not enough; the device must be
+            # enabled at the same period as the image or every call errors out.
+            camera.recognitionEnable(period_ms)
+            print("[client] camera recognition on", flush=True)
+        except Exception as exc:
+            recognition = False
+            print(f"[client] recognition enable failed: {exc}", flush=True)
     try:
         fov = float(camera.getFov())
     except Exception:
@@ -317,6 +333,17 @@ def main() -> None:
                             }
                             if gps is not None:
                                 header["gps"] = [float(v) for v in gps.getValues()]
+                            if recognition:
+                                try:
+                                    seen = camera.getRecognitionObjects()
+                                    if seen:
+                                        header["recognitions"] = [
+                                            {"id": int(obj.getId()),
+                                             "model": str(obj.getModel())}
+                                            for obj in seen
+                                        ]
+                                except Exception:
+                                    pass
                             if imu is not None:
                                 rpy = imu.getRollPitchYaw()
                                 header["yaw"] = float(rpy[2])

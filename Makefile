@@ -15,7 +15,13 @@
 
 .DEFAULT_GOAL := help
 
-PYTHON      ?= python3
+# Pick an interpreter that actually has the runtime deps: numpy for the server,
+# cv2 for the Webots client. Falling back to plain `python3` keeps the old
+# behaviour when nothing else is installed. Override with `make PYTHON=...`.
+PYTHON      ?= $(shell found=; \
+                 for p in python3 /opt/homebrew/bin/python3 /usr/bin/python3; do \
+                   if $$p -c "import numpy, cv2" >/dev/null 2>&1; then found=$$p; break; fi; \
+                 done; echo $${found:-python3})
 WEBOTS_HOME ?= /Applications/Webots.app/Contents
 WEBOTS      ?= $(WEBOTS_HOME)/MacOS/webots
 WORLD       ?= client/worlds/track.wbt
@@ -54,6 +60,9 @@ AUDIT_RUN   ?= $(shell ls -dt server/artifacts/run_* 2>/dev/null | head -1)
 AUDIT_OUT   ?=
 SR_RUN      ?= $(shell ls -dt server/artifacts/run_* 2>/dev/null | head -1)
 SR_PORT     ?= 8000
+SR_ROAD     ?= sensor
+SR_SECONDS  ?= 45
+SR_WORLD    ?= client/worlds/track.wbt
 
 .PHONY: help deps compile test check gen-track gen-obstacle gen-avoid gen-follow \
         server server-manual fault record webots webots-fast demo demo-obstacle \
@@ -61,12 +70,16 @@ SR_PORT     ?= 8000
         smoke-follow smoke-radar \
         regression regression-avoid regression-follow regression-radar \
         verify replay artifacts perception-audit \
-        sr-export sr-view sr-demo clean clean-artifacts
+        sr-export sr-view sr-demo sr-record sr-play assets clean clean-artifacts
 
 help:
 	@echo "Webots vision autopilot"
 	@echo ""
-	@echo "  make check             py_compile + 138 unit tests"
+	@echo "  SR 场景（两步）"
+	@echo "  make sr-record         Webots 里录 $(SR_SECONDS)s（相机识别路边景物），产物在 server/artifacts"
+	@echo "  make sr-play           导出最新 run 并在 :$(SR_PORT) 起 viewer（SR_ROAD=sensor|map）"
+	@echo ""
+	@echo "  make check             py_compile + 147 unit tests"
 	@echo "  make smoke             headless server+Webots ~12 s, prints metrics"
 	@echo "  make smoke-obstacle    static cone/car scenario, checks obstacle stop"
 	@echo "  make smoke-avoid       static car + empty adjacent lane, checks lane-change avoidance"
@@ -94,8 +107,11 @@ help:
 	@echo "  make replay            replay latest verified run (or RUN=...)"
 	@echo "  make perception-audit  quantify mono range/rate against scenario truth"
 	@echo "  make sr-export         export a run to viewer_three/data (SR scene stream)"
+	@echo "                         SR_ROAD=sensor rebuilds the road from perception (default);"
+	@echo "                         SR_ROAD=map draws track.json instead; SR_SCORE=1 reports error"
 	@echo "  make sr-view           serve viewer_three on :$(SR_PORT) (open printed URL)"
 	@echo "  make sr-demo           export latest run + serve the three.js viewer"
+	@echo "  make assets            fetch the Kit Cidade subset into assets/ (gitignored)"
 	@echo "  make artifacts         show latest run directory"
 	@echo "  make deps              pip install -r server/requirements.txt"
 	@echo "  make clean             remove caches / Webots project metadata"
@@ -354,7 +370,8 @@ perception-audit:
 
 sr-export:
 	@test -n "$(SR_RUN)" || { echo "no run found; pass SR_RUN=server/artifacts/run_..."; exit 1; }
-	@$(PYTHON) server/tools/sr_scene_export.py --run $(SR_RUN)
+	@$(PYTHON) server/tools/sr_scene_export.py --run $(SR_RUN) --road $(SR_ROAD) \
+		$(if $(SR_SCORE),--score,)
 
 sr-view:
 	@test -n "$(SR_RUN)" || { echo "no run found; pass SR_RUN=server/artifacts/run_..."; exit 1; }
@@ -363,6 +380,34 @@ sr-view:
 
 sr-demo: sr-export
 	@$(MAKE) sr-view
+
+# --- SR scene, two steps: record in Webots, then play in the browser --------
+# `sr-record` leaves a run in server/artifacts; `sr-play` exports whatever is
+# newest and serves it. No SR_RUN, no SR_ROAD, no PYTHON needed.
+sr-record:
+	@echo "== SR record: $(SR_WORLD), $(SR_SECONDS)s =="
+	@$(PYTHON) server/src/main.py --speed $(SPEED) > $(SERVER_LOG) 2>&1 & \
+	spid=$$!; trap 'kill $$spid 2>/dev/null' EXIT INT TERM; \
+	sleep 2; \
+	PATH="$(dir $(PYTHON)):$$PATH" WEBOTS_HOME=$(WEBOTS_HOME) \
+		$(TIMEOUT) -k 5 $(SR_SECONDS) $(WEBOTS) \
+		--batch --mode=fast --stdout --stderr --port=$(WEBOTS_PORT) $(SR_WORLD) \
+		> $(WEBOTS_LOG) 2>&1 || true; \
+	sleep 1; kill -TERM $$spid 2>/dev/null; wait $$spid 2>/dev/null || true
+	@run=$$(ls -dt server/artifacts/run_* | head -1); \
+	  printf 'run:    %s\nframes: %s\n' "$$run" "$$(wc -l < $$run/control.jsonl | tr -d ' ')"; \
+	  echo "next:   make sr-play"
+
+sr-play:
+	@run=$$(ls -dt server/artifacts/run_* 2>/dev/null | head -1); \
+	  test -n "$$run" || { echo "no run yet: run 'make sr-record' first"; exit 1; }; \
+	  $(PYTHON) server/tools/sr_scene_export.py --run $$run --road $(SR_ROAD)
+	@echo ""
+	@echo "viewer: http://localhost:$(SR_PORT)/  (Ctrl-C to stop)"
+	@$(PYTHON) -m http.server -d viewer_three $(SR_PORT)
+
+assets:
+	@$(PYTHON) tools/fetch_kit_assets.py
 
 artifacts:
 	@ls -dt server/artifacts/run_* 2>/dev/null | head -1 || echo "no artifacts yet"

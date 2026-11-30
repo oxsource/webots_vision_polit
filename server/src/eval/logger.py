@@ -189,6 +189,10 @@ class RunLogger:
             "fault": fault,
             "control": control.to_header(),
         }
+        # Only present when the camera reported something this frame; absent
+        # otherwise so the trace does not grow with empty arrays.
+        if header.get("recognitions"):
+            record["recognitions"] = header["recognitions"]
         self._trace_queue.put(json.dumps(record, ensure_ascii=False) + "\n")
 
     def save_preview(self, frame: np.ndarray | None, seq: int, every: int = 5) -> None:

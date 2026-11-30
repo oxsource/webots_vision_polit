@@ -1,0 +1,467 @@
+{
+ "seed": 7,
+ "blocks": [
+  {
+   "id": 0,
+   "kind": "building",
+   "model": "residencial/casas_geminadas",
+   "x": -22.0,
+   "y": 26.971,
+   "yaw": 0.0,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 1,
+   "kind": "building",
+   "model": "residencial/casa_simples",
+   "x": 4.0,
+   "y": 2.816,
+   "yaw": 0.0,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 2,
+   "kind": "building",
+   "model": "publicos/escola",
+   "x": 30.0,
+   "y": 26.217,
+   "yaw": 0.0,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 3,
+   "kind": "building",
+   "model": "publicos/biblioteca",
+   "x": 38.664,
+   "y": 0.632,
+   "yaw": -1.4,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 4,
+   "kind": "building",
+   "model": "publicos/escola",
+   "x": 35.216,
+   "y": -26.173,
+   "yaw": -3.13333,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 5,
+   "kind": "building",
+   "model": "residencial/casa_sobrado",
+   "x": 9.124,
+   "y": -3.356,
+   "yaw": 3.14159,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 6,
+   "kind": "building",
+   "model": "residencial/casa_sobrado",
+   "x": -16.876,
+   "y": -27.301,
+   "yaw": 3.14159,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 7,
+   "kind": "building",
+   "model": "publicos/escola",
+   "x": -36.643,
+   "y": -2.836,
+   "yaw": 2.61652,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 8,
+   "kind": "building",
+   "model": "publicos/biblioteca",
+   "x": -56.076,
+   "y": 17.31,
+   "yaw": 0.88319,
+   "size": [
+    10.0,
+    10.0,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 9,
+   "kind": "tree",
+   "model": "vegetacao/araucaria",
+   "x": -27.5,
+   "y": 24.371,
+   "yaw": 0.0,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 10,
+   "kind": "tree",
+   "model": "vegetacao/ipe_amarelo",
+   "x": -12.5,
+   "y": 4.108,
+   "yaw": 0.0,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 11,
+   "kind": "tree",
+   "model": "vegetacao/ipe_amarelo",
+   "x": 2.5,
+   "y": 26.843,
+   "yaw": 0.0,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 12,
+   "kind": "tree",
+   "model": "vegetacao/araucaria",
+   "x": 17.5,
+   "y": 4.243,
+   "yaw": 0.0,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 13,
+   "kind": "tree",
+   "model": "vegetacao/araucaria",
+   "x": 32.5,
+   "y": 26.929,
+   "yaw": 0.0,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 14,
+   "kind": "tree",
+   "model": "vegetacao/araucaria",
+   "x": 38.205,
+   "y": 2.912,
+   "yaw": -0.83333,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 15,
+   "kind": "tree",
+   "model": "vegetacao/araucaria",
+   "x": 36.689,
+   "y": -5.305,
+   "yaw": -2.83333,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 16,
+   "kind": "tree",
+   "model": "vegetacao/ipe_amarelo",
+   "x": 24.624,
+   "y": -25.713,
+   "yaw": 3.14159,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 17,
+   "kind": "tree",
+   "model": "vegetacao/araucaria",
+   "x": 9.624,
+   "y": -3.552,
+   "yaw": 3.14159,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 18,
+   "kind": "tree",
+   "model": "vegetacao/ipe_amarelo",
+   "x": -5.376,
+   "y": -24.309,
+   "yaw": 3.14159,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 19,
+   "kind": "tree",
+   "model": "vegetacao/buriti",
+   "x": -20.376,
+   "y": -4.083,
+   "yaw": 3.14159,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 20,
+   "kind": "tree",
+   "model": "vegetacao/ipe_amarelo",
+   "x": -35.609,
+   "y": -24.285,
+   "yaw": 3.11652,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 21,
+   "kind": "tree",
+   "model": "vegetacao/araucaria",
+   "x": -39.968,
+   "y": -3.016,
+   "yaw": 2.11652,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 22,
+   "kind": "tree",
+   "model": "vegetacao/ipe_amarelo",
+   "x": -35.524,
+   "y": 4.48,
+   "yaw": 0.11652,
+   "size": [
+    4.0,
+    4.0,
+    7.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 23,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": -21.0,
+   "y": 20.171,
+   "yaw": 0.0,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 24,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": 7.0,
+   "y": 9.814,
+   "yaw": 0.0,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 25,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": 35.0,
+   "y": 20.145,
+   "yaw": -0.0,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 26,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": 44.262,
+   "y": -2.823,
+   "yaw": -1.86667,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 27,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": 26.124,
+   "y": -20.033,
+   "yaw": 3.14159,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 28,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": -1.876,
+   "y": -9.79,
+   "yaw": 3.14159,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 29,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": -29.876,
+   "y": -20.292,
+   "yaw": 3.14159,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 30,
+   "kind": "lamp",
+   "model": "mobiliario/poste_luz",
+   "x": -44.746,
+   "y": -0.446,
+   "yaw": 1.61652,
+   "size": [
+    0.4,
+    0.4,
+    8.0
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 31,
+   "kind": "signal",
+   "model": "mobiliario/semaforo",
+   "x": 20.0,
+   "y": 20.647,
+   "yaw": 0.0,
+   "size": [
+    0.8,
+    0.8,
+    3.6
+   ],
+   "scale": 1.0
+  },
+  {
+   "id": 32,
+   "kind": "signal",
+   "model": "mobiliario/semaforo",
+   "x": -12.876,
+   "y": -9.334,
+   "yaw": 3.14159,
+   "size": [
+    0.8,
+    0.8,
+    3.6
+   ],
+   "scale": 1.0
+  }
+ ]
+}

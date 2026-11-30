@@ -212,7 +212,7 @@ one/
 │   │       └── logger.py             # JSONL/预览/叠加图/指标
 │   ├── tools/replay.py               # 回放回归
 │   ├── tools/perception_audit.py     # 单目/雷达离线审计
-│   ├── tests/                        # 138 个单测
+│   ├── tests/                        # 147 个单测
 │   └── requirements.txt
 ├── docs/
 │   ├── design.md                     # 本文
@@ -557,7 +557,7 @@ while conn.open():
 
 ### 7.4 测试
 
-`server/tests` 共 138 个用例：
+`server/tests` 共 147 个用例：
 
 | 层级 | 内容 |
 | --- | --- |

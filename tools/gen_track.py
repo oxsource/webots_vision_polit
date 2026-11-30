@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import sys
 from pathlib import Path
 
@@ -24,6 +25,10 @@ sys.path.insert(0, str(ROOT / "server" / "src"))
 from eval.track import Track  # noqa: E402
 
 WORLD_PATH = ROOT / "client" / "worlds" / "track.wbt"
+# Manifest of the recognisable roadside blocks: one record per Solid, with the
+# same transform the viewer will use. Written next to the world so the exporter
+# can pair camera recognitions with exact positions.
+BLOCK_MANIFEST = ROOT / "track" / "scenery_blocks.json"
 
 SIGN_PROTOS = {
     "stop": "StopSign",
@@ -86,6 +91,115 @@ def _pose_at(track: Track, s: float, side: str, offset: float) -> tuple[float, f
     lateral = offset if side == "left" else -offset
     nx, ny = -math.sin(yaw), math.cos(yaw)
     return x + lateral * nx, y + lateral * ny, yaw
+
+
+# Roadside blocks. These are deliberately *simple* in Webots: the worlds are
+# only there to be perceived. Each Solid carries a `model` string naming the
+# detailed glTF model the viewer should draw in its place, and a recognition
+# colour so the camera can report it. The client sends what the camera saw;
+# the exporter then draws only those blocks (see docs/asset_spec.md).
+#
+# Sizes follow docs/asset_spec.md §3 so the box roughly encloses the model.
+BLOCK_KINDS: dict[str, dict] = {
+    "building": {
+        "models": ("residencial/casa_simples", "residencial/casa_sobrado",
+                   "residencial/casas_geminadas", "residencial/predio_alto",
+                   "comercial/banco", "comercial/escritorio",
+                   "comercial/mercado", "comercial/loja_esquina",
+                   "publicos/escola", "publicos/biblioteca"),
+        "spacing": 26.0,
+        "offset": (11.0, 14.0),
+        "size": (10.0, 10.0, 8.0),
+        "color": (0.62, 0.58, 0.54),
+        "scale": 1.0,
+    },
+    "tree": {
+        "models": ("vegetacao/araucaria", "vegetacao/buriti",
+                   "vegetacao/ipe_amarelo"),
+        "spacing": 15.0,
+        "offset": (9.0, 12.0),
+        "size": (4.0, 4.0, 7.0),
+        "color": (0.25, 0.45, 0.2),
+        "scale": 1.0,
+    },
+    "lamp": {
+        "models": ("mobiliario/poste_luz",),
+        "spacing": 28.0,
+        "offset": (5.0, 5.4),
+        "size": (0.4, 0.4, 8.0),
+        "color": (0.4, 0.42, 0.45),
+        "scale": 1.0,
+    },
+    "signal": {
+        "models": ("mobiliario/semaforo",),
+        "spacing": 110.0,
+        "offset": (5.6, 6.0),
+        "size": (0.8, 0.8, 3.6),
+        "color": (0.15, 0.15, 0.18),
+        "scale": 1.0,
+    },
+}
+
+
+def block_blocks(track: Track) -> tuple[list[str], list[dict]]:
+    """Emit roadside blocks as recognisable Webots solids, plus their manifest.
+
+    Placement is seeded so the world is reproducible; the manifest records the
+    same transform the viewer receives, so both sides agree on where a block is
+    without the exporter having to re-derive it.
+    """
+    scenery = track.scenery if isinstance(track.scenery, dict) else {}
+    cfg = scenery.get("blocks", {})
+    if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+        return [], []
+    rng = random.Random(int(cfg.get("seed", 7)))
+    length = track.length
+    solids: list[str] = []
+    records: list[dict] = []
+    index = 0
+    for kind, rule in BLOCK_KINDS.items():
+        s = rule["spacing"] * 0.5
+        side = "left"
+        while s < length:
+            x, y, yaw = _pose_at(track, s, side, rng.uniform(*rule["offset"]))
+            # Keep blocks inside the ground plane so the camera can see them.
+            if abs(x) < 58.0 and abs(y) < 28.0:
+                sx, sy, sz = rule["size"]
+                model = rng.choice(rule["models"])
+                r, g, b = rule["color"]
+                solids.append(
+                    "Solid {\n"
+                    f"  translation {x:.3f} {y:.3f} {sz / 2:.3f}\n"
+                    f"  rotation 0 0 1 {yaw:.5f}\n"
+                    "  children [\n"
+                    "    Shape {\n"
+                    f"      appearance PBRAppearance {{ baseColor {r} {g} {b} "
+                    "roughness 1 metalness 0 }\n"
+                    f"      geometry Box {{ size {sx} {sy} {sz} }}\n"
+                    "    }\n"
+                    "  ]\n"
+                    f'  name "block_{index}"\n'
+                    # The trailing #index is how a camera recognition is tied
+                    # back to the manifest record: Webots' own node id is not
+                    # the same number and is not stable across runs.
+                    f'  model "{model}#{index}"\n'
+                    f"  recognitionColors [ {r} {g} {b} ]\n"
+                    "}"
+                )
+                records.append({
+                    "id": index,
+                    "kind": kind,
+                    "model": model,
+                    "x": round(x, 3),
+                    "y": round(y, 3),
+                    "yaw": round(yaw, 5),
+                    "size": [sx, sy, sz],
+                    "scale": rule["scale"],
+                })
+                index += 1
+            s += rule["spacing"]
+            side = "right" if side == "left" else "left"
+    return solids, records
 
 
 def road_segments(track: Track) -> list[str]:
@@ -448,6 +562,7 @@ def actor_blocks(track: Track, scenario: dict | None) -> list[str]:
 
 def build_world(track: Track, scenario: dict | None = None) -> str:
     start_x, start_y, _ = track.start_pose()
+    block_solids, _ = block_blocks(track)
     parts = [
         "#VRML_SIM R2025a utf8",
         "# Generated by tools/gen_track.py from track/track.json. Do not edit by hand.",
@@ -515,6 +630,10 @@ def build_world(track: Track, scenario: dict | None = None) -> str:
         "# Roadside traffic signs",
         *sign_blocks(track),
         "",
+        "# Roadside blocks: simple recognisable solids only. The viewer replaces",
+        "# them with the detailed kit model named in each solid's `model` field.",
+        *block_solids,
+        "",
         "# Scenario-only static obstacles",
         *obstacle_blocks(track, scenario),
         "",
@@ -548,10 +667,18 @@ def main() -> None:
     out = args.out if args.out.is_absolute() else (ROOT / args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(build_world(track, scenario), encoding="utf-8")
+    _, records = block_blocks(track)
+    manifest = BLOCK_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps({"seed": track.scenery.get("blocks", {}).get("seed", 7)
+                    if isinstance(track.scenery, dict) else 7,
+                    "blocks": records}, indent=1),
+        encoding="utf-8")
     suffix = f", scenario={args.scenario.name}" if args.scenario else ""
     print(
         f"wrote {out} ({out.stat().st_size} bytes, "
-        f"lap {track.length:.2f} m{suffix})"
+        f"lap {track.length:.2f} m, {len(records)} blocks{suffix})"
     )
 
 

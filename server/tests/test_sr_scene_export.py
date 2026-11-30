@@ -1,4 +1,5 @@
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
-from tools.sr_scene_export import export  # noqa: E402
+from tools.sr_scene_export import (  # noqa: E402
+    ROAD_PROFILE, _model_extent, export, load_lane_reference, place_props,
+    props_from_blocks, seen_block_ids,
+)
 
 
 def record(seq=1, sim_time=0.05, x=10.0, y=20.0, yaw=0.0):
@@ -57,9 +61,10 @@ class SrSceneExportTests(unittest.TestCase):
             root = Path(tmp)
             run = self.write_run(root, [record()])
             out = root / "out"
-            summary = export(run, out)
+            summary = export(run, out, road="map")
             self.assertEqual(summary["frames"], 1)
             self.assertEqual(summary["images"], 1)
+            self.assertEqual(summary["road_source"], "map")
             scene = json.loads((out / "scene.json").read_text(encoding="utf-8"))
             self.assertEqual(scene["version"], 1)
             self.assertFalse(scene["meta"]["truth_fed_back"])
@@ -91,6 +96,180 @@ class SrSceneExportTests(unittest.TestCase):
             self.assertEqual(summary["frames"], 1)
             scene = json.loads(scene_path.read_text(encoding="utf-8"))
             self.assertEqual(scene["frames"][0]["seq"], 1)
+
+    def test_sensor_road_is_built_from_lane_model_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = [record(seq=i + 1, sim_time=0.05 * i, x=10.0 + 0.5 * i, y=20.0)
+                    for i in range(12)]
+            run = self.write_run(root, rows)
+            out = root / "out"
+            summary = export(run, out)
+            self.assertEqual(summary["road_source"], "sensor")
+            self.assertGreater(summary["road_cells"], 0)
+            scene = json.loads((out / "scene.json").read_text(encoding="utf-8"))
+            static = scene["static"]
+            # No map geometry may leak into sensor mode.
+            self.assertNotIn("centerline", static)
+            self.assertNotIn("road_left", static)
+            self.assertEqual(static["road_source"], "sensor")
+            segs = static["traced"]["segments"]
+            self.assertTrue(segs)
+            points = [p for seg in segs for p in seg]
+            self.assertGreaterEqual(len(points), 5)
+            # Straight lane, e=psi=kappa=0: the centreline must stay on y=20
+            # and advance with the car, ordered by arc length.
+            for point in points:
+                self.assertAlmostEqual(point[1], 20.0, places=1)
+                self.assertAlmostEqual(point[4], 0.0, places=2)  # curvature
+            xs = [p[0] for p in points]
+            self.assertEqual(xs, sorted(xs))
+            self.assertGreater(max(xs), 25.0)
+
+    def test_sensor_road_preserves_bend_curvature(self):
+        """The local fit must keep a constant-radius bend, not flatten it."""
+        radius = 15.0
+        ref = load_lane_reference()
+        # A car centred in a 15 m bend does not see the lane centre straight
+        # ahead: at reference_x the centre sits R*(1-cos(ref/R)) to the side
+        # and the lane heading is ref/R off. Feeding e=psi=0 would describe a
+        # straight lane and the fixture, not the fit, would be wrong.
+        dtheta = ref / radius
+        e = radius * (1.0 - math.cos(dtheta))
+        psi = dtheta
+        rows = []
+        for i in range(40):
+            s = i * 0.5
+            ang = s / radius
+            rec = record(seq=i + 1, sim_time=0.05 * i,
+                         x=radius * math.sin(ang),
+                         y=radius * (1.0 - math.cos(ang)), yaw=ang)
+            dbg = rec["control"]["debug"]
+            dbg["kappa"] = 1.0 / radius
+            dbg["ego_lane"] = {"valid": True, "e": e, "psi": psi,
+                               "confidence": 0.9}
+            rows.append(rec)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self.write_run(root, rows)
+            out = root / "out"
+            export(run, out)
+            scene = json.loads((out / "scene.json").read_text(encoding="utf-8"))
+            segs = scene["static"]["traced"]["segments"]
+            self.assertTrue(segs)
+            seg = max(segs, key=len)
+            # Every reconstructed point must lie on the true arc.
+            for point in seg[2:-2]:
+                radial = abs(math.hypot(point[0], point[1] - radius) - radius)
+                self.assertLess(radial, 0.5)
+            body = sorted(p[4] for p in seg[2:-2])
+            median = body[len(body) // 2]
+            self.assertGreater(median, 0.060)
+            self.assertLess(median, 0.075)
+
+    def test_props_keep_clear_of_the_carriageway(self):
+        seg = [[i * 0.5, 0.0, 0.0, 5.0, 0.0] for i in range(200)]
+        props = place_props([seg], seed=7)
+        self.assertTrue(props)
+        kinds = {p["kind"] for p in props}
+        self.assertIn("building", kinds)
+        self.assertIn("tree", kinds)
+        # Road surface is swept, not tiled: no prop may sit on the lane.
+        self.assertNotIn("road", kinds)
+        for prop in props:
+            self.assertGreater(abs(prop["y"]), 1.75)
+            self.assertGreater(prop["scale"], 0.0)
+            self.assertTrue(prop["model"])
+
+    def test_road_profile_matches_the_lane(self):
+        profile = ROAD_PROFILE
+        offsets = [o for o, _, kind in profile if kind == "asphalt"]
+        self.assertTrue(offsets)
+        # Two lanes, 3.5 m each: the carriageway is 7 m wide, not 3.5. Drawing
+        # only the ego lane made the road half as wide as the Webots one.
+        self.assertAlmostEqual(max(offsets) - min(offsets), 7.0, places=3)
+        # The ego lane is the right half: its outer edge sits 1.75 m right of
+        # the axis, and the oncoming lane reaches 5.25 m left.
+        self.assertAlmostEqual(min(offsets), -1.75, places=3)
+        self.assertAlmostEqual(max(offsets), 5.25, places=3)
+        # A centre line must sit on the axis between the two lanes.
+        marking = [o for o, _, kind in profile if kind == "marking"]
+        self.assertEqual(len(marking), 1)
+        self.assertTrue(1.6 < marking[0] < 1.9)
+        for offset, height, kind in profile:
+            self.assertLess(abs(offset), 9.0)
+            self.assertLess(abs(height), 0.5)
+            self.assertIn(kind, {"grass", "pavement", "kerb", "asphalt",
+                                 "marking"})
+        # Kerb must sit above the carriageway, otherwise it is not a kerb.
+        kerb = [h for _, h, kind in profile if kind == "kerb"]
+        self.assertTrue(kerb)
+        self.assertGreater(max(kerb), min(h for _, h, k in profile
+                                           if k == "asphalt"))
+
+    def test_props_are_deterministic(self):
+        seg = [[i * 0.5, 0.0, 0.0, 5.0, 0.0] for i in range(200)]
+        self.assertEqual(place_props([seg], seed=7), place_props([seg], seed=7))
+        self.assertNotEqual(place_props([seg], seed=7),
+                            place_props([seg], seed=8))
+
+    def test_props_only_include_recognised_blocks(self):
+        blocks = [
+            {"id": 0, "kind": "building", "model": "residencial/casa_simples",
+             "x": 1.0, "y": 2.0, "yaw": 0.0, "size": [10.0, 10.0, 8.0]},
+            {"id": 1, "kind": "tree", "model": "vegetacao/buriti",
+             "x": 3.0, "y": 4.0, "yaw": 0.0, "size": [4.0, 4.0, 7.0]},
+        ]
+        # Nothing seen -> nothing drawn. This is the whole point of the mode.
+        self.assertEqual(props_from_blocks(blocks, set()), [])
+        props = props_from_blocks(blocks, {1})
+        self.assertEqual(len(props), 1)
+        self.assertEqual(props[0]["model"], "vegetacao/buriti")
+        self.assertEqual(props[0]["kind"], "tree")
+
+    def test_prop_scale_fits_inside_the_recognised_box(self):
+        blocks = [{"id": 0, "kind": "building",
+                   "model": "residencial/casa_simples",
+                   "x": 0.0, "y": 0.0, "yaw": 0.0, "size": [10.0, 10.0, 8.0]}]
+        props = props_from_blocks(blocks, {0})
+        self.assertEqual(len(props), 1)
+        extent = _model_extent("residencial/casa_simples")
+        if extent is None:
+            self.skipTest("kit assets not downloaded")
+        scale = props[0]["scale"]
+        # Scaling by height alone made wide models wider than the box the
+        # camera saw, and they reached into the carriageway.
+        self.assertLessEqual(extent[0] * scale, 10.0 + 1e-2)
+        self.assertLessEqual(extent[2] * scale, 10.0 + 1e-2)
+        self.assertLessEqual(extent[1] * scale, 8.0 + 1e-2)
+
+    def test_seen_block_ids_ignores_non_block_models(self):
+        records = [
+            {"recognitions": [
+                {"id": 44, "model": "road"},
+                {"id": 54, "model": "road line"},
+                {"id": 7, "model": "mobiliario/poste_luz#12"},
+                {"id": 8, "model": "comercial/mercado#3"},
+                {"id": 9, "model": "vegetacao/buriti#oops"},
+            ]},
+            {},
+        ]
+        self.assertEqual(seen_block_ids(records), {12, 3})
+
+    def test_sensor_road_skips_invalid_lane_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad = record(seq=2, sim_time=0.10, x=10.5)
+            bad["control"]["debug"]["ego_lane"] = {"valid": False,
+                                                   "e": 0.0, "psi": 0.0}
+            run = self.write_run(root, [record(seq=1, sim_time=0.05), bad])
+            out = root / "out"
+            export(run, out)
+            scene = json.loads((out / "scene.json").read_text(encoding="utf-8"))
+            traced = scene["static"]["traced"]
+            # The invalid frame contributes nothing: no cell is seen twice.
+            self.assertTrue(traced["cells"])
+            self.assertEqual(max(c[3] for c in traced["cells"]), 1)
 
 
 if __name__ == "__main__":

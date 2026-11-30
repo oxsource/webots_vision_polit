@@ -70,6 +70,13 @@ PROTO VisionCar [
             fieldOfView 1.2
             near 0.1
             far 120
+            # Roadside blocks are simple solids tagged with a `model` string.
+            # Recognition is how "the camera actually saw this block" reaches
+            # the trace; occlusion 1 drops anything hidden behind another solid.
+            recognition Recognition {
+              maxRange 80
+              occlusion 1
+            }
           }
         ]
       }

@@ -18,7 +18,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import shutil
+import struct
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -166,16 +168,720 @@ def to_world(ex: float, ey: float, yaw: float,
             ey + forward * sin_yaw + lateral * cos_yaw)
 
 
+def _quadratic_fit(ts: list[float], vs: list[float]) -> list[float] | None:
+    """Least-squares ``[c0, c1, c2]`` for ``v(t) = c0 + c1 t + c2 t^2``.
+
+    Solved from the 3x3 normal equations with partial pivoting, so the
+    exporter keeps no numpy dependency.
+    """
+    if len(ts) < 4:
+        return None
+    sums = [sum(t ** k for t in ts) for k in range(5)]
+    a = [[sums[0], sums[1], sums[2]],
+         [sums[1], sums[2], sums[3]],
+         [sums[2], sums[3], sums[4]]]
+    b = [sum(v * t ** k for v, t in zip(vs, ts)) for k in range(3)]
+    m = [row[:] + [b[i]] for i, row in enumerate(a)]
+    for col in range(3):
+        pivot = max(range(col, 3), key=lambda r: abs(m[r][col]))
+        if abs(m[pivot][col]) < 1e-12:
+            return None
+        m[col], m[pivot] = m[pivot], m[col]
+        scale = m[col][col]
+        m[col] = [v / scale for v in m[col]]
+        for r in range(3):
+            if r == col:
+                continue
+            factor = m[r][col]
+            if factor:
+                m[r] = [vr - factor * vc for vr, vc in zip(m[r], m[col])]
+    return [m[0][3], m[1][3], m[2][3]]
+
+
+def _resample(seg: list[list[float]], step: float = 0.5) -> list[list[float]]:
+    """Linear resample a polyline to a fixed spacing.
+
+    The bins are one cell wide, but the point inside each bin is a median, so
+    spacing drifts between 0.2 and 0.7 m. Uneven spacing biases the local fit
+    and destabilises the curvature estimate, which is read off the second
+    derivative.
+    """
+    if len(seg) < 2 or step <= 0:
+        return seg
+    cum = [0.0]
+    for i in range(1, len(seg)):
+        cum.append(cum[-1] + math.hypot(seg[i][0] - seg[i - 1][0],
+                                        seg[i][1] - seg[i - 1][1]))
+    total = cum[-1]
+    if total < step * 2:
+        return seg
+    out: list[list[float]] = []
+    j = 0
+    dist = 0.0
+    while dist <= total + 1e-9:
+        while j < len(cum) - 2 and cum[j + 1] < dist:
+            j += 1
+        span = cum[j + 1] - cum[j]
+        t = 0.0 if span < 1e-9 else (dist - cum[j]) / span
+        out.append([
+            round(seg[j][0] + (seg[j + 1][0] - seg[j][0]) * t, 3),
+            round(seg[j][1] + (seg[j + 1][1] - seg[j][1]) * t, 3),
+            seg[j][2] if t < 0.5 else seg[j + 1][2],
+            seg[j][3] if t < 0.5 else seg[j + 1][3],
+        ])
+        dist += step
+    return out
+
+
+class TracedRoad:
+    """Road surface accumulated from ego-lane observations only.
+
+    Every frame contributes the lane model sampled ahead of the car and
+    transformed into the world; samples landing in the same coarse cell are
+    averaged, so a cell holds the consensus of all frames that observed it and
+    keeps its observation count for coverage rendering.
+
+    Nothing in here touches the map. The inputs are the per-frame lane model
+    (``e``/``psi``/``kappa``) plus the ego pose, so the drawn road is exactly
+    what perception saw, on the part of the world the car has actually driven
+    or looked at. Cells nobody looked at simply do not exist.
+
+    ``heading`` is averaged with unit vectors, not with angles, because yaw
+    wraps at ±pi on a closed loop.
+    """
+
+    def __init__(self, reference: float, cell: float = 0.5,
+                 s_max: float = 12.0, step: float = 0.5) -> None:
+        self.reference = reference
+        self.cell = cell
+        self.s_min = reference  # never extrapolate behind the fit point
+        self.s_max = s_max
+        self.step = step
+        self._cells: dict[tuple[int, int], list[float]] = {}
+        self.samples = 0
+
+    def add(self, ex: float, ey: float, yaw: float, lane: dict) -> None:
+        if not lane.get("valid"):
+            return
+        e = float(lane.get("e", 0.0))
+        psi = float(lane.get("psi", 0.0))
+        kappa = float(lane.get("kappa", 0.0))
+        # Walk the lane as a constant-curvature arc starting at the fit point.
+        # The lane model is a sideways polynomial in s, which is fine over the
+        # fit window but diverges if extrapolated 20 m into a 15 m bend: the
+        # point has to be integrated along arc length, not offset sideways
+        # from a straight line (that was worth 20+ m of error at the far end).
+        x, y, heading = self.reference, e, psi
+        s = self.reference
+        self._mark(ex, ey, yaw, x, y, heading)
+        while s < self.s_max - 1e-9:
+            ds = min(self.step, self.s_max - s)
+            mid = heading + 0.5 * kappa * ds
+            x += ds * math.cos(mid)
+            y += ds * math.sin(mid)
+            heading += kappa * ds
+            s += ds
+            self._mark(ex, ey, yaw, x, y, heading)
+
+    def _mark(self, ex: float, ey: float, yaw: float,
+              x: float, y: float, heading: float) -> None:
+        wx, wy = to_world(ex, ey, yaw, x, y)
+        key = (int(math.floor(wx / self.cell)), int(math.floor(wy / self.cell)))
+        cos_h, sin_h = math.cos(heading + yaw), math.sin(heading + yaw)
+        rec = self._cells.get(key)
+        if rec is None:
+            self._cells[key] = [wx, wy, cos_h, sin_h, 1.0]
+        else:
+            rec[0] += wx
+            rec[1] += wy
+            rec[2] += cos_h
+            rec[3] += sin_h
+            rec[4] += 1.0
+        self.samples += 1
+
+    def cells(self, min_obs: int = 1) -> list[list[float]]:
+        """``[x, y, heading, observations]`` per cell, sorted for stable output."""
+        out: list[list[float]] = []
+        for key in sorted(self._cells):
+            sx, sy, sc, ss, n = self._cells[key]
+            if n < min_obs:
+                continue
+            out.append([round(sx / n, 2), round(sy / n, 2),
+                        round(math.atan2(ss / n, sc / n), 4), int(n)])
+        return out
+
+    def segments(self, path: list[list[float]], max_gap: float = 2.5,
+                 window_m: float = 15.0) -> list[list[list[float]]]:
+        """Ordered, resampled centreline split wherever the road has a hole.
+
+        Cells are a 2D grid, so one lane centre ends up as a two-cell-wide
+        ribbon of points; ordering those by arc length alone makes the line
+        zig-zag between neighbours. Binning by arc length and taking the median
+        inside each bin collapses them back onto one line.
+
+        A hole is real information: nobody looked there, so the surface stops
+        instead of bridging the gap with a made-up strip.
+        """
+        ordered = self._ordered(path)
+        if not ordered:
+            return []
+        bins: dict[int, list[tuple[float, list]]] = {}
+        for s, cell in ordered:
+            bins.setdefault(int(s // self.cell), []).append((s, cell))
+        line: list[list[float]] = []
+        for key in sorted(bins):
+            group = [cell for _, cell in bins[key]]
+            xs = sorted(c[0] for c in group)
+            ys = sorted(c[1] for c in group)
+            hs = [c[2] for c in group]
+            ns = [c[3] for c in group]
+            cos_mean = sum(math.cos(h) for h in hs) / len(hs)
+            sin_mean = sum(math.sin(h) for h in hs) / len(hs)
+            line.append([
+                round(xs[len(xs) // 2], 2),
+                round(ys[len(ys) // 2], 2),
+                round(math.atan2(sin_mean, cos_mean), 4),
+                round(sum(ns) / len(ns), 1),
+            ])
+        out: list[list[list[float]]] = []
+        current = [line[0]]
+        for i in range(1, len(line)):
+            if math.hypot(line[i][0] - line[i - 1][0],
+                          line[i][1] - line[i - 1][1]) > max_gap:
+                out.append(current)
+                current = [line[i]]
+            else:
+                current.append(line[i])
+        out.append(current)
+        # Close the loop: on a lap the first and last cell are neighbours in
+        # the world but far apart in arc length, which would otherwise leave a
+        # seam in a road that perception actually covered completely.
+        if len(out) >= 2:
+            head, tail = out[0][0], out[-1][-1]
+            if math.hypot(head[0] - tail[0], head[1] - tail[1]) <= max_gap:
+                out[-1].extend(out[0])
+                out.pop(0)
+        return [self._fit(seg, window_m) for seg in out if len(seg) >= 2]
+
+    def _fit(self, seg: list[list[float]],
+             window_m: float) -> list[list[float]]:
+        """Local quadratic fit: smooth position, tangent and curvature.
+
+        The binned centreline still carries ~0.3 m of lateral noise per cell,
+        which at 0.5 m spacing means a curvature sequence that swings between
+        ±0.9 1/m -- physically impossible (the track's tightest bend is
+        0.0667 1/m) and exactly the kink visible on screen.
+
+        Fitting ``x(t), y(t)`` as quadratics over a ±window/2 slice and keeping
+        the value at the centre gives a position that is smooth in first and
+        second derivative without integrating anything, so there is no drift.
+        A closed segment wraps its window around the seam.
+        """
+        if window_m <= 0 or len(seg) < 5:
+            return seg
+        seg = _resample(seg, self.cell)
+        if len(seg) < 5:
+            return seg
+        cum = [0.0]
+        for i in range(1, len(seg)):
+            cum.append(cum[-1] + math.hypot(seg[i][0] - seg[i - 1][0],
+                                            seg[i][1] - seg[i - 1][1]))
+        closed = math.hypot(seg[0][0] - seg[-1][0],
+                            seg[0][1] - seg[-1][1]) <= 2.5
+        half_span = window_m / 2.0
+        pad = 0
+        pts = seg
+        if closed:
+            pad = min(len(seg) // 3, 24)
+            pts = seg[-pad:] + seg + seg[:pad]
+        # Arc length of the padded list, continuing through the seam.
+        run = [0.0]
+        for i in range(1, len(pts)):
+            run.append(run[-1] + math.hypot(pts[i][0] - pts[i - 1][0],
+                                            pts[i][1] - pts[i - 1][1]))
+        out: list[list[float]] = []
+        for k in range(pad, pad + len(seg)):
+            anchor = run[k]
+            lo, hi = 0, len(pts)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if run[mid] < anchor - half_span:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            start = lo
+            lo, hi = 0, len(pts)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if run[mid] <= anchor + half_span:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            end = lo
+            ts = [run[j] - anchor for j in range(start, end)]
+            xs = [pts[j][0] for j in range(start, end)]
+            ys = [pts[j][1] for j in range(start, end)]
+            src = seg[k - pad] if pad else seg[k]
+            cx = _quadratic_fit(ts, xs)
+            cy = _quadratic_fit(ts, ys)
+            if cx is None or cy is None:
+                out.append(src)
+                continue
+            dx, dy = cx[1], cy[1]
+            norm = math.hypot(dx, dy)
+            if norm < 1e-9:
+                out.append(src)
+                continue
+            heading = math.atan2(dy, dx)
+            # kappa = (x'y'' - y'x'') / (x'^2+y'^2)^(3/2), with x''=2*c2
+            kappa = (dx * 2 * cy[2] - dy * 2 * cx[2]) / (norm ** 3)
+            out.append([round(cx[0], 2), round(cy[0], 2),
+                        round(heading, 4), src[3], round(kappa, 4)])
+        return out
+
+
+    def _ordered(self, path: list[list[float]]) -> list[tuple[float, list]]:
+        """``(arc length, cell)`` sorted by the *first* pass over each spot.
+
+        Using the nearest path sample is ambiguous once the car has driven
+        several laps: one physical place then has several arc lengths, and the
+        sort tears a single straight into fragments. Recording the first
+        passage per grid cell keeps the parameter monotone.
+        """
+        cells = self.cells()
+        if not cells:
+            return []
+        if len(path) < 3:
+            return [(0.0, cell) for cell in cells]
+        first: dict[tuple[int, int], float] = {}
+        cum = [0.0]
+        prev = path[0]
+        first[(int(math.floor(prev[0] / self.cell)),
+               int(math.floor(prev[1] / self.cell)))] = 0.0
+        for point in path[1:]:
+            cum.append(cum[-1] + math.hypot(point[0] - prev[0],
+                                            point[1] - prev[1]))
+            prev = point
+            key = (int(math.floor(point[0] / self.cell)),
+                   int(math.floor(point[1] / self.cell)))
+            first.setdefault(key, cum[-1])
+        reach = 4  # cells searched around a miss, ~2 m at cell=0.5
+
+        def passage(x: float, y: float) -> float:
+            ix = int(math.floor(x / self.cell))
+            iy = int(math.floor(y / self.cell))
+            best_d, best_s = float("inf"), None
+            for dx in range(-reach, reach + 1):
+                for dy in range(-reach, reach + 1):
+                    s = first.get((ix + dx, iy + dy))
+                    if s is None:
+                        continue
+                    cx = (ix + dx + 0.5) * self.cell
+                    cy = (iy + dy + 0.5) * self.cell
+                    d = (cx - x) ** 2 + (cy - y) ** 2
+                    if d < best_d:
+                        best_d, best_s = d, s
+            if best_s is not None:
+                return best_s
+            # A cell can sit ahead of anywhere the car has been yet (the lane
+            # model reaches 12 m past the nose). Project it onto the local path
+            # tangent so those points get an increasing arc length instead of
+            # collapsing onto the last visited sample.
+            best_i, best_d = 0, float("inf")
+            for i, point in enumerate(path):
+                d = (point[0] - x) ** 2 + (point[1] - y) ** 2
+                if d < best_d:
+                    best_d, best_i = d, i
+            i0 = min(best_i, len(path) - 2)
+            tx = path[i0 + 1][0] - path[i0][0]
+            ty = path[i0 + 1][1] - path[i0][1]
+            norm = math.hypot(tx, ty)
+            if norm < 1e-9:
+                return cum[best_i]
+            ahead = ((x - path[i0][0]) * tx + (y - path[i0][1]) * ty) / norm
+            return cum[best_i] + ahead
+
+        keyed = [(passage(cell[0], cell[1]), cell) for cell in cells]
+        keyed.sort(key=lambda item: item[0])
+        return keyed
+
+    def score(self, spacing: float = 1.0) -> dict:
+        """Lateral distance from each cell to the map centreline.
+
+        This reads ``track.json`` and exists for offline evaluation only: the
+        exporter never calls it while building the scene, and the result is
+        reported, not stored.
+        """
+        track = Track.load()
+        samples = track.sample(spacing)
+        # Compare against the ego lane centre, not the road centreline: the
+        # reconstructed surface is the lane the car actually drives in, which
+        # sits lane_offset() off the road axis.
+        lat = track.lane_offset()
+        axis = [(x - lat * math.sin(yaw), y + lat * math.cos(yaw))
+                for x, y, yaw in zip(samples.x, samples.y, samples.yaw)]
+        errors = []
+        for x, y, _, _ in self.cells():
+            best = min((px - x) ** 2 + (py - y) ** 2 for px, py in axis)
+            errors.append(math.sqrt(best))
+        if not errors:
+            return {"cells": 0}
+        errors.sort()
+        pick = lambda q: round(errors[min(len(errors) - 1, int(q * len(errors)))], 3)
+        return {"cells": len(errors), "p50_m": pick(0.5), "p95_m": pick(0.95),
+                "max_m": round(errors[-1], 3)}
+
+
+# Roadside dressing. Model paths are relative to assets/kit-cidade-lowpoly/models/
+# and every scale is a measured constant, not the kit's lot grid: glTF is Y-up
+# with the front on -Z, the world is Z-up, and the kit is "toy" scale, so the
+# renderer applies Rx(+90 deg) plus `yaw - 90 deg`, and each entry carries its
+# own uniform scale (see docs/sr_render_contract.md §2).
+#
+# `setback_m` is measured from the lane centre, so it already includes the
+# 1.75 m half-lane: a lamp at 4.6 m stands 2.85 m off the kerb.
+# Road cross-section, swept along the reconstructed centreline. Each entry is
+# (offset_m, height_m, material_of_the_strip_starting_here): offsets are metres
+# left (+) of the lane centre, heights above the lane surface, and the material
+# belongs to the strip between this point and the next one.
+#
+# A rigid tile cannot follow an arbitrary curve -- the wedge gap grows as
+# L^2/(8R), so a 5.4 m tile on a 15 m bend leaves 24 cm of gap. Sweeping a
+# profile gives a continuous surface at any curvature (see docs/asset_spec.md).
+ROAD_PROFILE: tuple[tuple[float, float, str], ...] = (
+    (7.20, 0.10, "grass"),
+    (6.20, 0.10, "grass"),
+    (6.20, 0.15, "pavement"),   # kerb face, pavement side
+    (5.40, 0.15, "pavement"),
+    (5.25, 0.16, "kerb"),
+    (5.25, 0.02, "asphalt"),    # oncoming lane, outer edge
+    (1.80, 0.02, "marking"),    # centre line
+    (1.70, 0.02, "asphalt"),
+    (-1.75, 0.02, "asphalt"),   # ego lane, outer edge
+    (-1.90, 0.16, "kerb"),
+    (-1.90, 0.15, "pavement"),
+    (-2.70, 0.15, "pavement"),
+    (-2.70, 0.10, "grass"),
+    (-3.70, 0.10, "grass"),
+)
+# Offsets are measured from the ego lane centre, and the ego lane is the right
+# half of a two-lane road: the carriageway therefore runs from +5.25 (far side
+# of the oncoming lane) to -1.75, i.e. 7 m wide with the axis at +1.75.
+
+PROP_RULES: tuple[dict, ...] = (
+    {
+        "kind": "building",
+        "models": (
+            "residencial/casa_simples", "residencial/casa_sobrado",
+            "residencial/casas_geminadas", "residencial/predio_alto",
+            "residencial/predio_apartamentos", "comercial/banco",
+            "comercial/escritorio", "comercial/loja_esquina",
+            "comercial/mercado", "comercial/restaurante",
+            "publicos/escola", "publicos/biblioteca", "publicos/posto_saude",
+        ),
+        "spacing_m": 30.0,
+        "setback_m": (17.0, 24.0),
+        "scale": 3.2,
+        "yaw_deg": (0.0, 0.0),      # face the road
+        "stagger": True,
+    },
+    {
+        "kind": "tree",
+        "models": ("vegetacao/araucaria", "vegetacao/buriti",
+                   "vegetacao/ipe_amarelo", "vegetacao/arbustos"),
+        "spacing_m": 15.0,
+        "setback_m": (8.0, 12.0),
+        "scale": 2.6,
+        "yaw_deg": (0.0, 360.0),
+        "stagger": True,
+    },
+    {
+        "kind": "lamp",
+        "models": ("mobiliario/poste_luz",),
+        "spacing_m": 28.0,
+        "setback_m": (4.6, 4.8),
+        "scale": 2.8,
+        "yaw_deg": (0.0, 0.0),
+        "stagger": True,
+    },
+    {
+        "kind": "signal",
+        "models": ("mobiliario/semaforo",),
+        "spacing_m": 110.0,
+        "setback_m": (5.4, 5.8),
+        "scale": 2.4,
+        "yaw_deg": (0.0, 0.0),
+        "stagger": False,
+    },
+    {
+        "kind": "car",
+        "models": ("veiculos/carro", "veiculos/taxi",
+                   "veiculos/carro_eletrico", "veiculos/caminhao",
+                   "veiculos/onibus"),
+        "spacing_m": 58.0,
+        "setback_m": (4.9, 5.2),
+        "scale": 4.6,
+        "yaw_deg": (0.0, 0.0),      # parked along the road
+        "stagger": True,
+    },
+)
+
+
+def _sample_at(seg: list[list[float]], dist: float) -> tuple[float, float, float]:
+    """Interpolate (x, y, heading) at an arc length along a polyline."""
+    acc = 0.0
+    for i in range(1, len(seg)):
+        step = math.hypot(seg[i][0] - seg[i - 1][0], seg[i][1] - seg[i - 1][1])
+        if acc + step >= dist or i == len(seg) - 1:
+            t = 0.0 if step < 1e-9 else (dist - acc) / step
+            t = min(1.0, max(0.0, t))
+            x = seg[i - 1][0] + (seg[i][0] - seg[i - 1][0]) * t
+            y = seg[i - 1][1] + (seg[i][1] - seg[i - 1][1]) * t
+            h0, h1 = seg[i - 1][2], seg[i][2]
+            dh = h1 - h0
+            while dh > math.pi:
+                dh -= 2 * math.pi
+            while dh < -math.pi:
+                dh += 2 * math.pi
+            return x, y, h0 + dh * t
+        acc += step
+    last = seg[-1]
+    return last[0], last[1], last[2]
+
+
+def place_props(segments: list[list[list[float]]], seed: int = 7) -> list[dict]:
+    """Deterministic roadside placement along the reconstructed centreline.
+
+    Placement is geometry, so it lives in the exporter: a renderer that had to
+    invent its own dressing could not match another one. The same seed must
+    give the same layout in every renderer (contract V5).
+    """
+    if not segments:
+        return []
+    main = max(segments, key=len)
+    if len(main) < 10:
+        return []
+    total = 0.0
+    for i in range(1, len(main)):
+        total += math.hypot(main[i][0] - main[i - 1][0],
+                            main[i][1] - main[i - 1][1])
+    rng = random.Random(seed)
+    props: list[dict] = []
+    for rule in PROP_RULES:
+        spacing = rule["spacing_m"]
+        side = 1
+        dist = 0.0 if rule["kind"] == "road" else spacing * 0.5
+        while dist < total:
+            x, y, heading = _sample_at(main, dist)
+            setback = rng.uniform(*rule["setback_m"])
+            yaw_jitter = math.radians(rng.uniform(*rule["yaw_deg"]))
+            normal = heading + math.pi / 2.0
+            px = x + math.cos(normal) * setback * side
+            py = y + math.sin(normal) * setback * side
+            # A prop faces the road it stands beside: left side faces -normal,
+            # right side faces +normal. A parked car instead points along the
+            # road, and trees get a free spin so they do not look cloned.
+            facing = heading - math.pi / 2.0 if side > 0 \
+                else heading + math.pi / 2.0
+            if rule["kind"] in ("car", "road"):
+                yaw = heading
+            elif rule["kind"] == "building":
+                yaw = facing
+            else:
+                yaw = facing + yaw_jitter
+            entry = {
+                "kind": rule["kind"],
+                "model": rng.choice(rule["models"]),
+                "x": round(px, 2),
+                "y": round(py, 2),
+                "z": rule.get("z", 0.0),
+                "yaw": round(yaw, 4),
+                "scale": rule["scale"],
+                "side": side,
+            }
+            if "parts" in rule:
+                entry["parts"] = list(rule["parts"])
+            props.append(entry)
+            dist += spacing
+            if rule["stagger"]:
+                side = -side
+    return props
+
+
+BLOCK_MANIFEST = ROOT / "track" / "scenery_blocks.json"
+ASSET_ROOT = ROOT / "assets" / "kit-cidade-lowpoly" / "models"
+
+
+def _model_extent(model: str) -> tuple[float, float, float] | None:
+    """Bounding box of a kit model in its own glTF axes (x, y=up, z)."""
+    path = ASSET_ROOT / f"{model}.glb"
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            magic, _, _ = struct.unpack("<4sII", handle.read(12))
+            if magic != b"glTF":
+                return None
+            length, _ = struct.unpack("<II", handle.read(8))
+            doc = json.loads(handle.read(length).decode("utf-8"))
+    except (OSError, ValueError, struct.error):
+        return None
+    low = [1e9, 1e9, 1e9]
+    high = [-1e9, -1e9, -1e9]
+    for accessor in doc.get("accessors", []):
+        if accessor.get("type") != "VEC3" or "min" not in accessor:
+            continue
+        for axis in range(3):
+            low[axis] = min(low[axis], accessor["min"][axis])
+            high[axis] = max(high[axis], accessor["max"][axis])
+    if low[0] > 1e8:
+        return None
+    size = [high[i] - low[i] for i in range(3)]
+    if min(size) < 1e-6:
+        return None
+    return (size[0], size[1], size[2])
+
+
+def load_scenery_blocks() -> list[dict]:
+    if not BLOCK_MANIFEST.is_file():
+        return []
+    try:
+        data = json.loads(BLOCK_MANIFEST.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    blocks = data.get("blocks")
+    return blocks if isinstance(blocks, list) else []
+
+
+def seen_block_ids(records: list[dict]) -> set[int]:
+    """Which roadside blocks the camera actually reported at least once."""
+    seen: set[int] = set()
+    for record in records:
+        for item in record.get("recognitions") or []:
+            if not isinstance(item, dict):
+                continue
+            model = str(item.get("model", ""))
+            if "#" not in model:
+                continue  # road segments and other non-block solids
+            tail = model.rsplit("#", 1)[1]
+            try:
+                seen.add(int(tail))
+            except ValueError:
+                continue
+    return seen
+
+
+def props_from_blocks(blocks: list[dict], seen: set[int]) -> list[dict]:
+    """Props for the blocks the camera saw, scaled to the Webots box.
+
+    The viewer must draw the same object the camera recognised, at the size the
+    simulator used, otherwise the reconstructed scene is a different world.
+    """
+    props: list[dict] = []
+    for block in blocks:
+        try:
+            index = int(block["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if index not in seen:
+            continue
+        model = str(block.get("model", ""))
+        if not model:
+            continue
+        extent = _model_extent(model)
+        size = [float(v) for v in (block.get("size") or [1.0, 1.0, 1.0])]
+        if extent:
+            # Fit the model *inside* the recognised box on all three axes.
+            # Scaling by height alone made wide models poke through: a house
+            # 1.9 wide x 1.15 tall scaled to 8 m tall renders 13 m across,
+            # 3 m wider than the box the camera actually saw, and it reached
+            # into the carriageway.
+            scale = min(size[0] / extent[0], size[1] / extent[2],
+                        size[2] / extent[1])
+        else:
+            scale = float(block.get("scale", 1.0))
+        props.append({
+            "kind": str(block.get("kind", "block")),
+            "model": model,
+            "x": block.get("x"),
+            "y": block.get("y"),
+            "z": 0.0,
+            "yaw": block.get("yaw"),
+            "scale": round(scale, 4),
+            "side": 0,
+        })
+    return props
+
+
+def copy_prop_models(props: list[dict], out_dir: Path) -> int:
+    """Copy the glb files used by the props into the run directory.
+
+    assets/ sits outside viewer_three/, so a static server rooted there cannot
+    reach it. Copying keeps every exported run self-contained (same idea as the
+    JPEG frames), at ~40 KB per model.
+    """
+    if not props:
+        return 0
+    src_root = ROOT / "assets" / "kit-cidade-lowpoly" / "models"
+    if not src_root.is_dir():
+        return 0
+    copied = 0
+    for model in sorted({p["model"] for p in props}):
+        src = src_root / f"{model}.glb"
+        if not src.is_file():
+            continue
+        dst = out_dir / "models" / f"{model}.glb"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        copied += 1
+    return copied
+
+
+def write_index(out_root: Path) -> None:
+    """Register exported runs so the viewer can open without ?scene=."""
+    entries = []
+    for run_dir in sorted(out_root.glob("run_*"), reverse=True):
+        scene_path = run_dir / "scene.json"
+        if not scene_path.is_file():
+            continue
+        try:
+            meta = json.loads(scene_path.read_text(encoding="utf-8")).get("meta", {})
+        except (OSError, json.JSONDecodeError):
+            continue
+        entries.append({
+            "run": run_dir.name,
+            "scene": f"{run_dir.name}/scene.json",
+            "frames": meta.get("frames"),
+            "road_source": meta.get("road_source"),
+        })
+    if not entries:
+        return
+    (out_root / "index.json").write_text(
+        json.dumps({"runs": entries}, indent=1), encoding="utf-8")
+
+
 def export(run_dir: Path, out_dir: Path, stride: int = 1,
-           spacing: float = 1.0) -> dict:
+           spacing: float = 1.0, road: str = "sensor",
+           score: bool = False) -> dict:
     records = read_trace(run_dir)
     if not records:
         raise SystemExit(f"no usable trace records in {run_dir}")
     frames = frame_files(run_dir)
     fusion = RadarFusion(load_radar_config())
-    centerline = Centerline(spacing)
     lane_width = load_lane_width()
     lane_reference = load_lane_reference()
+    if road not in ("sensor", "map"):
+        raise SystemExit(f"unknown road mode: {road}")
+    # The map centreline is only built in map mode: sensor mode must not read
+    # track.json at all, or the whole point of the mode is lost.
+    centerline = Centerline(spacing) if road == "map" else None
+    traced = TracedRoad(lane_reference) if road == "sensor" else None
+
+    def object_yaw(wx: float, wy: float, ego_yaw: float, lane_model: dict) -> float:
+        """Box heading: map centreline in map mode, ego lane model otherwise."""
+        if centerline is not None:
+            return centerline.nearest_yaw(wx, wy)
+        return ego_yaw + float(lane_model.get("psi", 0.0))
 
     out_dir.mkdir(parents=True, exist_ok=True)
     out_frames = out_dir / "frames"
@@ -203,6 +909,8 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
                 "confidence", debug.get("confidence", 0.0))), 3),
         }
         path.append([round(ex, 3), round(ey, 3), 0.03])
+        if traced is not None:
+            traced.add(ex, ey, yaw, lane)
 
         radar = []
         for target in parse_targets(record.get("radar_raw"), fusion.max_targets):
@@ -227,7 +935,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             objects.append({
                 "kind": str(item.get("kind", "unknown")),
                 "x": round(wx, 3), "y": round(wy, 3),
-                "yaw": round(centerline.nearest_yaw(wx, wy), 4),
+                "yaw": round(object_yaw(wx, wy, yaw, lane), 4),
                 "w": round(width, 3), "len": round(length, 3),
                 "h": round(height, 3),
                 "conf": round(float(item.get("confidence", 0.0)), 3),
@@ -249,7 +957,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
                 "kind": str(item.get("kind", "unknown")),
                 "source": str(item.get("source", "mono")),
                 "x": round(wx, 3), "y": round(wy, 3),
-                "yaw": round(centerline.nearest_yaw(wx, wy), 4),
+                "yaw": round(object_yaw(wx, wy, yaw, lane), 4),
                 "w": round(width, 3), "len": round(length, 3),
                 "h": round(height, 3),
                 "rate": round(float(item.get("range_rate", 0.0)), 3),
@@ -291,6 +999,40 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             "hud": hud,
         })
 
+    prop_models = 0
+    props_source = "none"
+    static: dict = {"path": path, "road_source": road}
+    if centerline is not None:
+        static.update({
+            "centerline": centerline.points(),
+            "road_left": centerline.left,
+            "road_right": centerline.right,
+            "shoulder_left": centerline.shoulder_left,
+            "shoulder_right": centerline.shoulder_right,
+        })
+    if traced is not None:
+        segments = traced.segments(path)
+        static["traced"] = {
+            "cell_m": traced.cell,
+            "s_max_m": traced.s_max,
+            "cells": traced.cells(),
+            "segments": segments,
+        }
+        blocks = load_scenery_blocks()
+        seen = seen_block_ids(records)
+        props = props_from_blocks(blocks, seen)
+        # No recognitions means an older trace (or a camera without a
+        # Recognition node). Fall back to the synthetic layout so the viewer is
+        # still usable, but say so: this path draws scenery nobody perceived.
+        props_source = "sensor" if props else "synthetic"
+        if not props:
+            props = place_props(segments)
+        static["props"] = props
+        static["blocks_seen"] = len(seen)
+        static["blocks_total"] = len(blocks)
+        static["road"] = {"profile": [[o, z, k] for o, z, k in ROAD_PROFILE]}
+        prop_models = copy_prop_models(props, out_dir)
+
     scene = {
         "version": 1,
         "meta": {
@@ -300,6 +1042,8 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             "coordinate": ("webots-world: X/Y ground plane, Z up, "
                            "yaw about +Z from +X toward +Y"),
             "pose": "simulation localization (gps/yaw); render scaffold only",
+            "road_source": road,
+            "props_source": props_source,
             "truth_fed_back": False,
             "lane_width_m": lane_width,
             "lane_reference_m": lane_reference,
@@ -307,27 +1051,29 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             "frames": len(scene_frames),
             "sensors": load_sensor_meta(),
         },
-        "static": {
-            "centerline": centerline.points(),
-            "road_left": centerline.left,
-            "road_right": centerline.right,
-            "shoulder_left": centerline.shoulder_left,
-            "shoulder_right": centerline.shoulder_right,
-            "path": path,
-        },
+        "static": static,
         "frames": scene_frames,
     }
 
     scene_path = out_dir / "scene.json"
     scene_path.write_text(json.dumps(scene, separators=(",", ":")),
                           encoding="utf-8")
-    return {
+    write_index(out_dir.parent)
+    summary = {
         "scene": str(scene_path),
         "frames": len(scene_frames),
         "images": len(copied),
         "radar_points": radar_points,
+        "road_source": road,
+        "road_cells": len(static.get("traced", {}).get("cells", []))
+        if traced is not None else len(static.get("centerline", [])),
+        "props": len(static.get("props", [])),
+        "prop_models": prop_models,
         "size_mb": round(scene_path.stat().st_size / 1e6, 2),
     }
+    if score and traced is not None:
+        summary["score"] = traced.score()
+    return summary
 
 
 def parse_args() -> argparse.Namespace:
@@ -340,6 +1086,12 @@ def parse_args() -> argparse.Namespace:
                         help="keep every Nth trace frame")
     parser.add_argument("--spacing", type=float, default=1.0,
                         help="centreline sample spacing [m]")
+    parser.add_argument("--road", choices=("sensor", "map"), default="sensor",
+                        help="sensor: rebuild the road from perception only "
+                             "(default); map: draw track.json as a reference")
+    parser.add_argument("--score", action="store_true",
+                        help="after exporting, report traced road error against "
+                             "track.json (evaluation only; never stored)")
     return parser.parse_args()
 
 
@@ -350,11 +1102,14 @@ def main() -> None:
         raise SystemExit(f"missing control.jsonl in {run_dir}")
     out_dir = args.out or (DEFAULT_OUT / run_dir.name)
     summary = export(run_dir, out_dir, max(1, args.stride),
-                     max(0.25, args.spacing))
+                     max(0.25, args.spacing), args.road, args.score)
     print(json.dumps(summary, indent=2))
     print(f"serve: python3 -m http.server -d {ROOT / 'viewer_three'} 8000")
-    print(f"open:  http://localhost:8000/?scene="
-          f"{out_dir.relative_to(ROOT / 'viewer_three').as_posix()}/scene.json")
+    try:
+        rel = out_dir.resolve().relative_to((ROOT / "viewer_three").resolve())
+        print(f"open:  http://localhost:8000/?scene={rel.as_posix()}/scene.json")
+    except ValueError:
+        print(f"scene: {out_dir / 'scene.json'} (outside viewer_three)")
 
 
 if __name__ == "__main__":

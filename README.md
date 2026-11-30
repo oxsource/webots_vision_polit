@@ -7,7 +7,7 @@
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 138 个单测
+make check        # py_compile + 147 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
 make smoke-avoid  # 空场景借道：静态车挡道、左车道空，检查绕行/回原车道
@@ -88,13 +88,15 @@ server/
   src/teleop.py
   tools/replay.py                 # 回放回归
   tools/perception_audit.py       # 单目/雷达测距、测速、TTC 离线审计
-  tools/sr_scene_export.py        # trace → 中立 SR 场景流（SR HMI，F0）
-  tests/                          # 138 个单测
-viewer_three/                     # three.js SR HMI 离线回放（F0）
-  index.html                      # 固定追尾/俯视 + HUD + 相机 PIP
-  js/main.js                      # 场景组装/插值/相机控制
+  tools/sr_scene_export.py        # trace → 中立 SR 场景流（感知重建道路 + 拟合 + 曲率）
+  tests/                          # 147 个单测
+viewer_three/                     # three.js SR HMI 离线回放
+  index.html                      # 固定追尾/俯视 + HUD + 相机 PIP + 局部/全程路面
+  js/main.js                      # 场景组装/插值/相机控制/感知道路渲染
   vendor/                         # three@0.187.0（MIT，本地 vendored，离线可用）
-Makefile                          # check/smoke/regression/demo/radar/perception-audit/sr-*
+assets/                           # Kit Cidade 低模资产（CC0，本地下载，gitignored）
+tools/fetch_kit_assets.py         # 固定 commit 拉取资产子集，校验 + 记来源
+Makefile                          # check/smoke/regression/demo/radar/perception-audit/sr-*/assets
 docs/
   design.md                       # 方案设计与落地记录
   e3_obstacle_avoidance.md        # E3 双车道/障碍物设计
@@ -103,6 +105,8 @@ docs/
   radar_fusion.md                 # 雷达融合设计、约定与实测结果
   e331_cutin_braking.md           # E3.3.1 切入/急刹设计方案（已归档，未实施）
   sr_reconstruction_feasibility.md # SR 车载 HMI 环境渲染可行性（three.js 主路径）
+  sr_render_contract.md           # SR 渲染契约：换渲染器时不能变的东西（Filament 移植约束）
+  asset_spec.md                   # 素材规范：米制/锚点/材质槽/道路剖面，换风格不动几何
   prototypes/camera_smoke/        # 最小相机冒烟工程
 reports/perception/               # 审计输出（本地生成，不入库）
 ```
@@ -443,19 +447,53 @@ make regression-follow
 
 限制：单前向雷达在 15 m 半径弯道约 24 m 弧长后仍会丢失前车，覆盖传感器仍是前置条件；1–4 s TTC 区间与切进行为尚未实现。E3.3.1 应在雷达路径上实现，并把覆盖传感器、1–4 s TTC 场景和切进行为作为前置条件。
 
-## SR HMI 行车环境渲染（F0，2026-11-27）
+## SR HMI 行车环境渲染（F2，2026-11-30）
 
-用感知输出驱动车载 HMI 风格的 3D 周边画面，**离线、不影响控制链路**。渲染主路径是 three.js；Rerun 仅作 Debug（trace 原文/时序/真值叠加）。可行性、边界与里程碑见 [docs/sr_reconstruction_feasibility.md](docs/sr_reconstruction_feasibility.md)。
+用感知输出驱动车载 HMI 风格的 3D 周边画面，**离线、不影响控制链路**。渲染主路径是 three.js；Rerun 仅作 Debug（trace 原文/时序/真值叠加）。
+
+- 为什么这么做、边界在哪：[docs/sr_reconstruction_feasibility.md](docs/sr_reconstruction_feasibility.md)
+- 换渲染器（Filament 等）时什么不能变：[docs/sr_render_contract.md](docs/sr_render_contract.md) —— 坐标/单位、`scene.json` 字段语义、几何规则、视觉规则、性能预算、移植待验证项
+- 新素材怎么做才合规：[docs/asset_spec.md](docs/asset_spec.md) —— 米制、底面中心锚点、材质槽、道路剖面规范
 
 ```bash
-make sr-export SR_RUN=server/artifacts/run_20261127-144402   # trace → viewer_three/data/<run>/scene.json
-make sr-view   SR_RUN=server/artifacts/run_20261127-144402   # 打印 URL 并起本地静态服务
-# 浏览器打开 http://localhost:8000/?scene=data/<run>/scene.json
+make sr-record    # Webots 里录 45 s（相机识别路边景物），产物在 server/artifacts
+make sr-play      # 导出最新 run，并在 :8000 起 viewer（会打印 URL）
 ```
 
-F1 已实现：自车/轨迹、道路面/路肩与车道边界（由 `track.json` 的车道几何生成）、虚线中心线、相机/雷达覆盖扇区、逐帧感知车道带（`e/ψ/κ`，可 `L` 开关）、雷达点（接近红/远离蓝）、融合/radar-only 目标框、相机 PIP、速度/间距 HUD；追尾（越肩）与俯视两档固定视角，20 Hz 数据插值回放。验证：历史雷达与单目 run 在浏览器可回放，无 console 错误。
+`sr-record` 自己起 server 和 headless Webots，`sr-play` 自己挑最新的 run，不需要传 `SR_RUN`、`SR_ROAD` 或 `PYTHON`。时长用 `SR_SECONDS=90` 覆盖。
 
-边界：只显示相机 ±34°、雷达 ±45.8° 的观测扇区，不声称 360°；`gps/yaw` 是仿真定位，仅作渲染脚手架，不回灌感知/规划/控制；道路来自地图（map 辅助），感知驱动的车道带已叠加，Kit Cidade 资产在 F2。进展、复现命令与 F2 清单见可行性稿 [§5.1](docs/sr_reconstruction_feasibility.md#51-进展与交接2026-11-27)。
+需要细粒度控制时还有：
+
+```bash
+make sr-export SR_RUN=server/artifacts/run_xxx SR_ROAD=map SR_SCORE=1   # 地图对照 + 偏差评分
+make sr-view   SR_RUN=server/artifacts/run_xxx                          # 只起服务，不导出
+make assets                                                            # 拉取 Kit Cidade 资产
+```
+
+**道路由感知生成（2026-11-30 变更）**：默认 `--road sensor`，路面由逐帧车道模型（`e/ψ/κ`）沿自车轨迹累积重建，**不读 `track.json`**；`--road map` 仅作对照。重建按 0.5 m 栅格累积多帧观测、按弧长重采样成有序中心线，亮度编码观测次数，没人看过的位置就是空洞。
+
+实测（`run_20261127-144402`，1889 帧，雷达跟车）：779 个栅格 → 重采样 429 点 / 238.8 m（环道周长 234 m），与仿真真值车道中心横向偏差 **p50 0.317 m / p95 0.878 m / max 1.69 m**。可信视距 12 m 是量出来的，不是猜的：
+
+| 视距 | p50 | p95 |
+| --- | --- | --- |
+| 10 m | 0.28 m | 0.50 m |
+| 15 m | 0.52 m | 2.02 m |
+| 20 m | 1.26 m | 5.19 m |
+| 28 m | 3.01 m | 11.06 m |
+
+**中心线拟合**：栅格累积线逐点仍有 ±0.3 m 横向噪声，直接连成带子，曲率会在 ±0.9 1/m 间跳（赛道最紧的弯才 0.0667 1/m），画面上就是锯齿。每点用 ±7.5 m 邻域做 `x(t)/y(t)` 二次最小二乘，取中心值和一二阶导，得到位置、切向、曲率三者一致的平滑线，且不做积分所以无漂移。拟合后相邻点 |Δκ| p95 从 0.566 降到 **0.0045**，κ 分布 sd 0.0364（真值 0.0325）。
+
+**只画附近**：路面按自车前方 80 m / 后方 28 m 裁切，窗口两端用透明度 smoothstep 淡出（前 55→75 m、后 12→24 m），看不到硬切边。`R` 键或「局部路面」按钮切全程。闭环段在渲染层把段首复制到段尾，窗口跨越接缝时不会闪断。
+
+**路面是扫掠出来的，不是 tile 拼的**：导出器给一条 14 点横断面（**双车道 7 m**、路缘石顶 0.16 m、人行道 0.8 m、绿化 1 m、中心标线），渲染器沿重建中心线扫掠成连续曲面，**每个站位的路宽都精确等于 7.000 m**。中心线在 `+1.75`——ego 在右车道，路面向左多出一条对向车道，和 Webots 里的 7 m 一致。刚性 tile 拼曲线必留楔形缝（缝宽 ≈ `L²/(8R)`，5.38 m 段在 15 m 弯上就是 24 cm），缩小 tile 只是把缝变小，不会归零。改风格 = 改剖面表或材质表，不动几何——详见 [docs/asset_spec.md](docs/asset_spec.md)。
+
+**路边景物来自仿真，不是编的**：`tools/gen_track.py` 在 Webots 世界里放 33 个简单实体（`Solid` + 一个 `Box`，尺寸按素材档），每个带 `model "<glb 路径>#<序号>"` 和 `recognitionColors`；相机挂 `Recognition { occlusion 1 }`，每帧把"实际看到哪些"写进 trace；导出器只画被报告过的那些，并用「清单目标高度 ÷ glb 自身高度」算缩放，保证画出来的楼和仿真里被识别的那块一样大。`meta.props_source` 为 `sensor` 才是这条路径，`synthetic` 是旧 trace 的兜底（随机布点），看到它就该重录。实测 12 s / 0.75 圈跑完，33/33 全被扫到。
+
+**路边布点**：`static.props` 由导出器生成（33 项 / 10 个模型），渲染器只按 `model + x/y/yaw/scale` 摆 `InstancedMesh`。被用到的 glb 会拷进 `<run>/models/`，每个 run 自包含。
+
+已实现：自车/轨迹、感知重建路面（多段、带洞、曲率连续、两端淡出）、路边资产、相机/雷达覆盖扇区、逐帧感知车道带（`L` 开关）、雷达点（接近红/远离蓝）、融合/radar-only 目标框、相机 PIP、速度/间距 HUD；追尾（越肩）与俯视两档固定视角，20 Hz 数据插值回放。
+
+边界：只显示相机 ±34°、雷达 ±45.8° 的观测扇区，不声称 360°；**位姿仍来自 `gps/yaw`（仿真定位），所以是"感知几何 + 仿真位姿"，不是纯感知 SLAM**；几何只覆盖车走过和看到过的走廊，第一圈之前没有路；Kit Cidade 资产已下载但尚未布点。进展、复现命令与下一步见可行性稿 [§5.1](docs/sr_reconstruction_feasibility.md#51-进展与交接2026-11-27)。
 
 ## 测试
 
@@ -463,7 +501,7 @@ F1 已实现：自车/轨迹、道路面/路肩与车道边界（由 `track.json
 python3 -m unittest discover -s server/tests -v
 ```
 
-138 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入、回放对比和 SR 场景流导出（坐标换算/雷达世界点/道路边界/帧拷贝）。
+147 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入、回放对比和 SR 场景流导出（坐标换算/雷达世界点/道路边界/帧拷贝/感知道路重建/无效帧过滤/15 m 弯道曲率保持/布点不侵入车道/布点可复现）。
 
 ## 已知事项
 

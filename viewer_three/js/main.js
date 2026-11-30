@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { GLTFLoader } from '../vendor/GLTFLoader.js';
 
 const params = new URLSearchParams(location.search);
-const sceneUrl = params.get('scene') || 'data/run/scene.json';
+let sceneUrl = params.get('scene');
 
 const state = {
   data: null,
@@ -14,6 +15,7 @@ const state = {
   speed: 1,
   view: 'chase',
   showLane: true,
+  roadLimited: true,
   pipSrc: null,
   hudAt: 0,
 };
@@ -22,6 +24,7 @@ const el = (id) => document.getElementById(id);
 const hud = {
   title: el('title'),
   meta: el('meta'),
+  road: el('hud-road'),
   mode: el('hud-mode'),
   speed: el('hud-speed'),
   target: el('hud-target'),
@@ -33,6 +36,7 @@ const hud = {
   viewBird: el('btn-bird'),
   speedBtn: el('btn-speed'),
   laneBtn: el('btn-lane'),
+  rangeBtn: el('btn-range'),
   progress: el('progress-bar'),
   error: el('error'),
 };
@@ -245,6 +249,299 @@ function buildSensors(meta) {
     0xb18cff, 0.035));
 }
 
+const ROAD_AHEAD_M = 80;
+const ROAD_BEHIND_M = 28;
+const FADE_AHEAD = [55, 75];
+const FADE_BEHIND = [12, 24];
+const tracedRoads = [];
+
+const smoothstep = (edge0, edge1, x) => {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+};
+
+function setRoadAlpha(road, from, to, sEgo) {
+  const colors = road.mesh.geometry.attributes.color;
+  const sArr = road.sArr;
+  const end = to ?? sArr.length - 1;
+  for (let i = from; i < end; i += 1) {
+    const ds = sArr[i] - sEgo;
+    const [inner, outer] = ds >= 0 ? FADE_AHEAD : FADE_BEHIND;
+    const alpha = 1 - smoothstep(inner, outer, Math.abs(ds));
+    const base = i * 6 * 4 + 3;
+    for (let k = 0; k < 6; k += 1) colors.array[base + k * 4] = alpha;
+  }
+  colors.needsUpdate = true;
+}
+
+function setAllAlpha(road, alpha) {
+  const colors = road.mesh.geometry.attributes.color;
+  for (let i = 3; i < colors.array.length; i += 4) colors.array[i] = alpha;
+  colors.needsUpdate = true;
+}
+
+const propGroup = new THREE.Group();
+scene.add(propGroup);
+const roadTiles = [];
+const ROAD_TILE_RANGE = 78;
+// Scaling to ~0 instead of 0 keeps the normal matrix invertible.
+const HIDDEN_MATRIX = new THREE.Matrix4().makeScale(1e-4, 1e-4, 1e-4);
+// glTF assets are Y-up with the front on -Z; the world is Z-up. One fixed
+// rotation plus `yaw - 90 deg` puts the front along the yaw direction.
+const PROP_ROT_X = new THREE.Quaternion().setFromAxisAngle(
+  new THREE.Vector3(1, 0, 0), Math.PI / 2,
+);
+
+async function buildProps(props, scenePath) {
+  if (!props || !props.length) return;
+  const base = new URL('models/', new URL(scenePath, location.href));
+  const byModel = new Map();
+  for (const prop of props) {
+    if (!byModel.has(prop.model)) byModel.set(prop.model, []);
+    byModel.get(prop.model).push(prop);
+  }
+  const loader = new GLTFLoader();
+  const dummy = new THREE.Object3D();
+  const qz = new THREE.Quaternion();
+  const zAxis = new THREE.Vector3(0, 0, 1);
+  let loaded = 0;
+  for (const [model, items] of byModel) {
+    let gltf = null;
+    try {
+      gltf = await loader.loadAsync(new URL(`${model}.glb`, base).href);
+    } catch (err) {
+      console.warn(`prop ${model} failed: ${err.message}`);
+      continue;
+    }
+    // The kit's road tiles carry six materials; only the ones named in
+    // `parts` are kept, so a run of `asfalto_reta` renders as asphalt without
+    // its toy-scale pavement, kerb and centre line.
+    const parts = items[0].parts;
+    const sources = [];
+    gltf.scene.traverse((node) => {
+      if (!node.isMesh) return;
+      if (Array.isArray(parts) && parts.length
+        && !parts.includes(node.material?.name)) return;
+      sources.push(node);
+    });
+    if (!sources.length) continue;
+    const matrices = items.map((prop) => {
+      dummy.position.set(prop.x, prop.y, prop.z ?? 0);
+      qz.setFromAxisAngle(zAxis, (prop.yaw ?? 0) - Math.PI / 2);
+      dummy.quaternion.copy(qz).multiply(PROP_ROT_X);
+      dummy.scale.setScalar(prop.scale ?? 1);
+      dummy.updateMatrix();
+      return dummy.matrix.clone();
+    });
+    for (const source of sources) {
+      const mesh = new THREE.InstancedMesh(source.geometry, source.material,
+        items.length);
+      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.frustumCulled = false;
+      propGroup.add(mesh);
+      if (items[0].kind === 'road') {
+        roadTiles.push({
+          mesh,
+          items,
+          base: matrices,
+          shown: new Array(items.length).fill(true),
+        });
+      }
+    }
+    loaded += items.length;
+  }
+  if (window.__sr) window.__sr.props = { requested: props.length, loaded };
+}
+
+function updateRoadTiles(ego) {
+  // Tiles are laid along the whole reconstructed centreline; only the ones
+  // inside the same window as the ribbon are kept, so the road does not
+  // stretch to the horizon in a mode that is meant to focus near the car.
+  for (const group of roadTiles) {
+    let dirty = false;
+    group.items.forEach((prop, i) => {
+      const d = Math.hypot(prop.x - ego.x, prop.y - ego.y);
+      const show = d <= ROAD_TILE_RANGE;
+      if (group.shown[i] === show) return;
+      group.shown[i] = show;
+      group.mesh.setMatrixAt(i, show ? group.base[i] : HIDDEN_MATRIX);
+      dirty = true;
+    });
+    if (dirty) group.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+const ROAD_STYLE = {
+  asphalt: 0x2b3138,
+  marking: 0xc9a227,
+  kerb: 0x8b9096,
+  pavement: 0x6e7378,
+  grass: 0x2c4a2a,
+};
+
+function buildRoadSurface(road, traced) {
+  const profile = road?.profile;
+  const segs = traced?.segments;
+  if (!Array.isArray(profile) || profile.length < 2 || !segs?.length) return;
+  const bands = new Map();   // material kind -> positions[]
+  const push = (kind, arr, ...pts) => {
+    if (!bands.has(kind)) bands.set(kind, []);
+    bands.get(kind).push(...arr.flatMap((p) => p));
+  };
+  for (const raw of segs) {
+    if (raw.length < 2) continue;
+    let seg = raw;
+    const gap = Math.hypot(raw[0][0] - raw[raw.length - 1][0],
+      raw[0][1] - raw[raw.length - 1][1]);
+    if (gap <= 2.5 && raw.length > 20) seg = raw.concat(raw.slice(0, 1));
+    // World position of one profile point at lane sample i.
+    const at = (i, off, h) => {
+      const [x, y, heading] = seg[i];
+      const nx = -Math.sin(heading);
+      const ny = Math.cos(heading);
+      return [x + nx * off, y + ny * off, h];
+    };
+    for (let i = 0; i < seg.length - 1; i += 1) {
+      for (let k = 0; k < profile.length - 1; k += 1) {
+        const [o0, h0, kind] = profile[k];
+        const [o1, h1] = profile[k + 1];
+        const a = at(i, o0, h0);
+        const b = at(i, o1, h1);
+        const c = at(i + 1, o1, h1);
+        const d = at(i + 1, o0, h0);
+        push(kind, [a, b, c, a, c, d]);
+      }
+    }
+  }
+  for (const [kind, positions] of bands) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: ROAD_STYLE[kind] ?? 0x555555, roughness: 1.0, metalness: 0.0,
+      side: THREE.DoubleSide, polygonOffset: true,
+      polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    }));
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+  }
+}
+
+function buildTracedRoad(traced, laneWidth) {
+  const segs = traced.segments || [];
+  if (!segs.length) return;
+  const half = laneWidth / 2;
+  const z = 0.03;
+  const dim = new THREE.Color(0x20262c);
+  const lit = new THREE.Color(0x39434f);
+  const mix = new THREE.Color();
+  // segments are ordered lane-centre lines resampled and locally fitted by the
+  // exporter; the normal comes from the fitted heading, and brightness encodes
+  // how many frames observed that stretch. A break in the data stays a break.
+  for (const raw of segs) {
+    if (raw.length < 2) continue;
+    // A closed loop is wrapped forward so a window around the ego can cross
+    // the seam without the road vanishing.
+    let seg = raw;
+    const gap = Math.hypot(raw[0][0] - raw[raw.length - 1][0],
+      raw[0][1] - raw[raw.length - 1][1]);
+    if (gap <= 2.5 && raw.length > 20) {
+      const extra = Math.min(raw.length - 2,
+        Math.ceil(ROAD_AHEAD_M / 0.5));
+      seg = raw.concat(raw.slice(0, extra));
+    }
+    const positions = [];
+    const colors = [];
+    const edgeL = [];
+    const edgeR = [];
+    const sArr = [0];
+    for (let i = 0; i < seg.length; i += 1) {
+      const [x, y, heading, n] = seg[i];
+      const nx = -Math.sin(heading);
+      const ny = Math.cos(heading);
+      if (i > 0) {
+        sArr.push(sArr[i - 1] + Math.hypot(x - seg[i - 1][0],
+          y - seg[i - 1][1]));
+      }
+      if (i === seg.length - 1) break;
+      const [x1, y1] = seg[i + 1];
+      const h1 = seg[i + 1][2];
+      const nx1 = -Math.sin(h1);
+      const ny1 = Math.cos(h1);
+      const l0 = [x + nx * half, y + ny * half];
+      const r0 = [x - nx * half, y - ny * half];
+      const l1 = [x1 + nx1 * half, y1 + ny1 * half];
+      const r1 = [x1 - nx1 * half, y1 - ny1 * half];
+      positions.push(l0[0], l0[1], z, r0[0], r0[1], z, r1[0], r1[1], z);
+      positions.push(l0[0], l0[1], z, r1[0], r1[1], z, l1[0], l1[1], z);
+      mix.copy(dim).lerp(lit, Math.min(1, ((n + seg[i + 1][3]) / 2 - 1) / 12));
+      // alpha starts at 1 and is rewritten per frame by the range fade
+      for (let k = 0; k < 6; k += 1) colors.push(mix.r, mix.g, mix.b, 1);
+      edgeL.push(l0[0], l0[1], z + 0.002, l1[0], l1[1], z + 0.002);
+      edgeR.push(r0[0], r0[1], z + 0.002, r1[0], r1[1], z + 0.002);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 1.0, metalness: 0.0,
+      side: THREE.DoubleSide, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    }));
+    mesh.renderOrder = -1;
+    scene.add(mesh);
+    const edgeGeo = (arr) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+      return g;
+    };
+    const mat = lineMat(0x9fb4c6, 0.5);
+    const eL = new THREE.LineSegments(edgeGeo(edgeL), mat);
+    const eR = new THREE.LineSegments(edgeGeo(edgeR), mat);
+    scene.add(eL, eR);
+    tracedRoads.push({ mesh, edges: [eL, eR], sArr, seg, fullAlpha: true });
+  }
+}
+
+function updateTracedRange(ego) {
+  if (!tracedRoads.length) return;
+  for (const road of tracedRoads) {
+    // The ribbon is a coverage overlay on top of the swept road surface, not
+    // the road itself: it shows how often each stretch was observed, so it
+    // rides the lane-band toggle instead of always being on.
+    road.mesh.visible = state.showLane;
+    for (const edge of road.edges) edge.visible = state.showLane;
+    if (!state.showLane) continue;
+    if (!state.roadLimited) {
+      road.mesh.geometry.setDrawRange(0, Infinity);
+      for (const edge of road.edges) edge.geometry.setDrawRange(0, Infinity);
+      if (!road.fullAlpha) {
+        setAllAlpha(road, 1);
+        road.fullAlpha = true;
+      }
+      continue;
+    }
+    road.fullAlpha = false;
+    const { seg, sArr } = road;
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < seg.length; i += 1) {
+      const d = (seg[i][0] - ego.x) ** 2 + (seg[i][1] - ego.y) ** 2;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    const s0 = sArr[best];
+    let i0 = best;
+    let i1 = best;
+    while (i0 > 0 && sArr[i0] > s0 - ROAD_BEHIND_M) i0 -= 1;
+    while (i1 < seg.length - 2 && sArr[i1] < s0 + ROAD_AHEAD_M) i1 += 1;
+    const quads = Math.max(0, i1 - i0);
+    road.mesh.geometry.setDrawRange(i0 * 6, quads * 6);
+    for (const edge of road.edges) edge.geometry.setDrawRange(i0 * 2, quads * 2);
+    // Fade both ends inside the drawn window so the cut edge never shows.
+    setRoadAlpha(road, i0, i1, s0);
+  }
+}
+
 function buildStatic(data) {
   const vec = (p) => new THREE.Vector3(p[0], p[1], p[2] ?? 0.02);
   const center = (data.static?.centerline || []).map(vec);
@@ -253,6 +550,10 @@ function buildStatic(data) {
   const shoulderLeft = (data.static?.shoulder_left || []).map(vec);
   const shoulderRight = (data.static?.shoulder_right || []).map(vec);
   const path = (data.static?.path || []).map(vec);
+  if (data.static?.traced) {
+    buildRoadSurface(data.static.road, data.static.traced);
+    buildTracedRoad(data.static.traced, data.meta?.lane_width_m ?? 3.5);
+  }
   if (shoulderLeft.length && shoulderRight.length) {
     buildRibbon(shoulderLeft, left, 0x1b2a20, -0.01);
     buildRibbon(right, shoulderRight, 0x1b2a20, -0.01);
@@ -319,17 +620,26 @@ function updateLaneBand(frame) {
   const meta = state.data.meta || {};
   const half = (meta.lane_width_m ?? 4.0) / 2;
   const ref = meta.lane_reference_m ?? 7.0;
-  const s1 = ref + 28;
-  const tanPsi = Math.tan(lane.psi || 0);
+  const span = 28;
+  const step = span / (LANE_N - 1);
+  const kappa = lane.kappa || 0;
+  // Integrate the lane as an arc: `e + tan(psi)*ds + 0.5*kappa*ds^2` is a
+  // sideways polynomial in s, fine over the fit window but it swings off the
+  // road if used to extrapolate 28 m into a 15 m bend.
+  let x = ref;
+  let y = lane.e || 0;
+  let heading = lane.psi || 0;
   const left = [];
   const right = [];
   for (let i = 0; i < LANE_N; i += 1) {
-    const s = ref + (s1 - ref) * (i / (LANE_N - 1));
-    const ds = s - ref;
-    const center = (lane.e || 0) + tanPsi * ds
-      + 0.5 * (lane.kappa || 0) * ds * ds;
-    left.push([s, center + half, 0.09]);
-    right.push([s, center - half, 0.09]);
+    const nx = -Math.sin(heading);
+    const ny = Math.cos(heading);
+    left.push([x + nx * half, y + ny * half, 0.09]);
+    right.push([x - nx * half, y - ny * half, 0.09]);
+    const mid = heading + 0.5 * kappa * step;
+    x += step * Math.cos(mid);
+    y += step * Math.sin(mid);
+    heading += kappa * step;
   }
   let offset = 0;
   for (let i = 0; i < LANE_N - 1; i += 1) {
@@ -406,6 +716,8 @@ function renderFrame() {
   updateRadar(ego.frame);
   updateTracks(ego.frame, ego.next, mix);
   updateLaneBand(ego.frame);
+  updateTracedRange(ego);
+  updateRoadTiles(ego);
   return ego;
 }
 
@@ -452,11 +764,17 @@ function bindUi() {
     state.showLane = !state.showLane;
     hud.laneBtn.classList.toggle('active', state.showLane);
   };
+  hud.rangeBtn.onclick = () => {
+    state.roadLimited = !state.roadLimited;
+    hud.rangeBtn.classList.toggle('active', state.roadLimited);
+    hud.rangeBtn.textContent = state.roadLimited ? '局部路面' : '全程路面';
+  };
   window.addEventListener('keydown', (event) => {
     if (event.code === 'Space') { event.preventDefault(); setPlaying(!state.playing); }
     if (event.key === '1') setView('chase');
     if (event.key === '2') setView('bird');
     if (event.key === 'l' || event.key === 'L') hud.laneBtn.onclick();
+    if (event.key === 'r' || event.key === 'R') hud.rangeBtn.onclick();
     if (event.key === 'ArrowLeft') step(-1);
     if (event.key === 'ArrowRight') step(1);
   });
@@ -467,8 +785,25 @@ function bindUi() {
   });
 }
 
+async function pickLatestScene() {
+  // Without ?scene= the viewer falls back to whatever the exporter last
+  // registered, so opening the bare page works instead of 404ing on a
+  // placeholder path.
+  try {
+    const response = await fetch('data/index.json', { cache: 'no-store' });
+    if (response.ok) {
+      const { runs } = await response.json();
+      if (Array.isArray(runs) && runs.length) return `data/${runs[0].scene}`;
+    }
+  } catch (err) {
+    // fall through to the explicit message below
+  }
+  throw new Error('no exported run yet: run "make sr-export SR_RUN=server/artifacts/run_..." first');
+}
+
 async function main() {
   try {
+    if (!sceneUrl) sceneUrl = await pickLatestScene();
     const response = await fetch(sceneUrl);
     if (!response.ok) throw new Error(`${response.status} ${sceneUrl}`);
     const data = await response.json();
@@ -483,7 +818,13 @@ async function main() {
     hud.title.textContent = `SR HMI · ${data.meta?.run ?? ''}`;
     hud.meta.textContent = `${data.meta?.frames ?? data.frames.length} samples · `
       + `${data.meta?.coordinate ?? ''}`;
+    const roadSource = data.meta?.road_source ?? (data.static?.traced
+      ? 'sensor' : 'map');
+    hud.road.textContent = roadSource === 'sensor'
+      ? `perception · ${data.static?.traced?.cells?.length ?? 0} cells`
+      : 'map (track.json)';
     buildStatic(data);
+    buildProps(data.static?.props || [], sceneUrl);
     buildSensors(data.meta || {});
     bindUi();
     const ego0 = data.frames[0].ego;
