@@ -16,8 +16,8 @@
   "record_max": 0,
   "artifacts_dir": "artifacts",
   "camera": {
-    "width": 640,
-    "height": 480,
+    "width": 1280,
+    "height": 960,
     "fov": 1.2,
     "pitch": 0.2,
     "mount_x": 3.2,
@@ -156,7 +156,11 @@
     "lost_closing_epsilon_mps": 0.3,
     "lost_search_at_lead_speed": true,
     "lost_hold_max_gap_m": 28.0,
-    "source_priority": ["fusion", "radar", "mono"],
+    "source_priority": [
+      "fusion",
+      "radar",
+      "mono"
+    ],
     "source_dedup_forward_m": 2.0,
     "source_dedup_lateral_m": 1.0,
     "path_margin_m": 0.25,

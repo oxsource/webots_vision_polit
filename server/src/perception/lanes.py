@@ -550,14 +550,16 @@ class LaneDetector:
         sum_inked = sum(i for i, _ in history)
         sum_total = sum(t for _, t in history)
         fill = sum_inked / sum_total if sum_total else 0.0
-        # Style stays unclassified. The yellow centre line measures 0.75, but
-        # the white boundary measures 0.49: past ~10 m its contrast against the
-        # road is too low for a global threshold, and relaxing the threshold
-        # instead lets grey asphalt count as paint. The earlier 0.96 for the
-        # boundary was inflated by the zebra crossing lying across it; with the
-        # crossing gone the real figure shows up. Fill is reported so the next
-        # attempt can be checked against it.
-        style = "unknown"
+        # At 1280x960 the two populations separate: the dashed centre line sits
+        # at 0.47-0.54 over a whole dash cycle, the solid boundary at 0.84.
+        # Frames where the boundary measured 0.0 are measurement failures, not
+        # a dashed line, so the low band is left unclassified as well.
+        if fill >= 0.80:
+            style = "solid"
+        elif 0.40 <= fill <= 0.58:
+            style = "dashed"
+        else:
+            style = "unknown"
         # A white boundary carries no yellow at all, while a dashed centre
         # line is only inked on its dash, so 0.5 was right on the boundary and
         # flipped with the warping. Anything with a real yellow share is yellow.
@@ -595,8 +597,12 @@ class LaneDetector:
             v = int(round((inv[1, 0] * col + inv[1, 1] * row + inv[1, 2]) / denom))
             if 0 <= u < width and 0 <= v < height:
                 total += 1
-                sl = slice(max(0, u - 2), min(width, u + 3))
-                rows = slice(max(0, v - 2), min(height, v + 3))
+                # Probe half-width scales with the frame: at 1280 px a 2 px
+                # radius is only 0.05 m of road and misses the line when the
+                # fit is off by a pixel or two.
+                reach = max(2, int(round(width / 320.0)))
+                sl = slice(max(0, u - reach), min(width, u + reach + 1))
+                rows = slice(max(0, v - reach), min(height, v + reach + 1))
                 if mark[rows, sl].any():
                     inked += 1
                     if yellow is not None and yellow[rows, sl].any():

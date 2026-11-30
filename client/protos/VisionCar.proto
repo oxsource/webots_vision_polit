@@ -65,8 +65,10 @@ PROTO VisionCar [
         children [
           Camera {
             name "camera"
-            width 640
-            height 480
+            # 4:3 kept on purpose: fieldOfView is horizontal, so a wider frame
+            # would cut the vertical view and lose the road beyond ~10 m.
+            width 1280
+            height 960
             fieldOfView 1.2
             near 0.1
             far 120
