@@ -212,7 +212,7 @@ one/
 │   │       └── logger.py             # JSONL/预览/叠加图/指标
 │   ├── tools/replay.py               # 回放回归
 │   ├── tools/perception_audit.py     # 单目/雷达离线审计
-│   ├── tests/                        # 150 个单测
+│   ├── tests/                        # 154 个单测
 │   └── requirements.txt
 ├── docs/
 │   ├── design.md                     # 本文
@@ -557,7 +557,7 @@ while conn.open():
 
 ### 7.4 测试
 
-`server/tests` 共 150 个用例：
+`server/tests` 共 154 个用例：
 
 | 层级 | 内容 |
 | --- | --- |
@@ -572,6 +572,7 @@ while conn.open():
 | 车道仲裁 | 车道选择与 path offset、借道后 handover 稳定帧回主检测器、目标车道丢失/无车道停车、handover 计数重置 |
 | 离线回放 | 头部重建、目标速度传播、字段对比与容差 |
 | SR 场景流 | trace→scene.json：世界坐标换算、雷达世界点、轨迹/道路边界、帧拷贝、stride |
+| 世界生成 | 中心线黄/边界线白、抑制 Road PROTO 默认白线、标线无镜面高光 |
 | 障碍物 | 图像颜色检测、底部中心反投影、车道走廊门控、减速曲线、stop 锁存、感知错误停车 |
 | 避障 | 相邻车道占用/过近不启动、offset 限速爬升、通过后回原车道、目标车道丢失停车、借道后 handover、相邻车道物理间距门控 |
 | 动态跟车 | 目标关联/新目标、超时删除、滚动距离变化率、时距目标速度、停车/再起步滞回、近距离丢失停车、相邻目标忽略 |

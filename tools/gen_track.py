@@ -83,8 +83,12 @@ def line_solids(track: Track) -> list[str]:
             f"  name \"{name}\"\n"
             f"  translation {x + offset * nx:.4f} {y + offset * ny:.4f} 0.011\n"
             f"  rotation 0 0 1 {yaw:.5f}\n"
+            # No specular at all. The default white highlight is strong
+            # enough at shallow view angles to wash a yellow line out to white
+            # a metre or two in front of the camera.
             "  children [ Shape { appearance Appearance { material Material { "
-            f"diffuseColor {color} }} }} geometry Box {{ "
+            f"diffuseColor {color} specularColor 0 0 0 shininess 0 }} }} "
+            "geometry Box { "
             f"size {size:.2f} {track.line_width:.2f} 0.02 }} }} ]\n"
             "}"
         )
@@ -238,7 +242,11 @@ def road_segments(track: Track) -> list[str]:
         f"  width {width:.3f}\n"
         f"  numberOfLanes {lanes}\n"
         f"  numberOfForwardLanes {forward_lanes}\n"
-        "  lines [ ]\n"
+        # Not an empty list: Road.proto emits a default white dashed line at
+        # the centre when lines[j] is undefined, so `lines [ ]` was itself
+        # painting the white half of the centre line. An explicit `none`
+        # RoadLine occupies the slot and suppresses that branch.
+        '  lines [ RoadLine { type "none" } ]\n'
         "  roadBorderHeight "
         f"{border_height:.3f}\n"
         "  startingRoadBorderWidth "
@@ -257,7 +265,11 @@ def road_segments(track: Track) -> list[str]:
         f"  width {width:.3f}\n"
         f"  numberOfLanes {lanes}\n"
         f"  numberOfForwardLanes {forward_lanes}\n"
-        "  lines [ ]\n"
+        # Not an empty list: Road.proto emits a default white dashed line at
+        # the centre when lines[j] is undefined, so `lines [ ]` was itself
+        # painting the white half of the centre line. An explicit `none`
+        # RoadLine occupies the slot and suppresses that branch.
+        '  lines [ RoadLine { type "none" } ]\n'
         "  roadBorderHeight "
         f"{border_height:.3f}\n"
         "  roadBorderWidth [ "
@@ -592,6 +604,10 @@ def build_world(track: Track, scenario: dict | None = None) -> str:
         'EXTERNPROTO "../protos/Car.proto"',
         'EXTERNPROTO "../protos/road/StraightRoadSegment.proto"',
         'EXTERNPROTO "../protos/road/CurvedRoadSegment.proto"',
+        # Needed so the road segments above can take an explicit `none` line:
+        # an empty `lines` list makes Road.proto fall back to a white dashed
+        # centre line of its own.
+        'EXTERNPROTO "../protos/road/RoadLine.proto"',
         'EXTERNPROTO "../protos/appearances/Pavement.proto"',
         'EXTERNPROTO "../protos/traffic/StopSign.proto"',
         'EXTERNPROTO "../protos/traffic/SpeedLimitSign.proto"',

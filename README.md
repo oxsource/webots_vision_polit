@@ -7,7 +7,7 @@
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 150 个单测
+make check        # py_compile + 154 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
 make smoke-avoid  # 空场景借道：静态车挡道、左车道空，检查绕行/回原车道
@@ -89,7 +89,7 @@ server/
   tools/replay.py                 # 回放回归
   tools/perception_audit.py       # 单目/雷达测距、测速、TTC 离线审计
   tools/sr_scene_export.py        # trace → 中立 SR 场景流（感知重建道路 + 拟合 + 曲率）
-  tests/                          # 150 个单测
+  tests/                          # 154 个单测
 viewer_three/                     # three.js SR HMI 离线回放
   index.html                      # 固定追尾/俯视 + HUD + 相机 PIP + 局部/全程路面
   js/main.js                      # 场景组装/插值/相机控制/感知道路渲染
@@ -501,7 +501,7 @@ make assets                                                            # 拉取 
 python3 -m unittest discover -s server/tests -v
 ```
 
-150 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入、回放对比和 SR 场景流导出（坐标换算/雷达世界点/道路边界/帧拷贝/感知道路重建/无效帧过滤/15 m 弯道曲率保持/布点不侵入车道/布点可复现）。
+154 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入、回放对比、世界生成（中心线黄/边界白/抑制 Road PROTO 默认白线/标线无高光）和 SR 场景流导出（坐标换算/雷达世界点/道路边界/帧拷贝/感知道路重建/无效帧过滤/15 m 弯道曲率保持/布点不侵入车道/布点可复现）。
 
 ## 已知事项
 
