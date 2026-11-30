@@ -63,6 +63,7 @@ SR_PORT     ?= 8000
 SR_ROAD     ?= sensor
 SR_SECONDS  ?= 45
 SR_WORLD    ?= client/worlds/track.wbt
+SR_PICK     ?= $(PYTHON) server/tools/sr_pick_run.py
 
 .PHONY: help deps compile test check gen-track gen-obstacle gen-avoid gen-follow \
         server server-manual fault record webots webots-fast demo demo-obstacle \
@@ -399,8 +400,10 @@ sr-record:
 	  echo "next:   make sr-play"
 
 sr-play:
-	@run=$$(ls -dt server/artifacts/run_* 2>/dev/null | head -1); \
+	@run=$(if $(filter command line environment override,$(origin SR_RUN)),$(SR_RUN),); \
+	  if [ -z "$$run" ]; then run=$$($(SR_PICK) --world $(notdir $(SR_WORLD))); fi; \
 	  test -n "$$run" || { echo "no run yet: run 'make sr-record' first"; exit 1; }; \
+	  echo "run:    $$run"; \
 	  $(PYTHON) server/tools/sr_scene_export.py --run $$run --road $(SR_ROAD)
 	@echo ""
 	@echo "viewer: http://localhost:$(SR_PORT)/  (Ctrl-C to stop)"

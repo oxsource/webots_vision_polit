@@ -103,6 +103,18 @@ def read_trace(run_dir: Path) -> list[dict]:
     return records
 
 
+def read_run_meta(run_dir: Path) -> dict:
+    """The hello metadata the server stored for this run, if any."""
+    path = run_dir / "run.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def frame_files(run_dir: Path) -> dict[int, Path]:
     frames: dict[int, Path] = {}
     frame_dir = run_dir / "frames"
@@ -173,6 +185,47 @@ def _median_filter(values: list[float], radius: int) -> list[float]:
     for i in range(len(values)):
         window = sorted(values[max(0, i - radius):min(len(values), i + radius + 1)])
         out.append(window[len(window) // 2])
+    return out
+
+
+def _drop_repeats(points: list[list[float]]) -> list[list[float]]:
+    """Drop consecutive points that round to the same position."""
+    out: list[list[float]] = []
+    for point in points:
+        if out and point[0] == out[-1][0] and point[1] == out[-1][1]:
+            continue
+        out.append(point)
+    return out
+
+
+def _median_points(seg: list[list[float]], radius: int) -> list[list[float]]:
+    """Median-filter the binned centreline positions along the road.
+
+    The binned line still carries isolated lateral jumps where the lane model
+    drifted metres sideways on a bend while still observing every metre. Those
+    pass the "no hole" test, so the road stays one piece, but they leave sharp
+    kinks in the tangent -- the visible warp. A median over +-radius samples
+    removes them without pulling the line away from where the car actually
+    drove. Endpoints keep their value so a closed loop's seam still meets.
+    """
+    if radius <= 0 or len(seg) < 5:
+        return seg
+    xs = [p[0] for p in seg]
+    ys = [p[1] for p in seg]
+    out: list[list[float]] = []
+    for i, point in enumerate(seg):
+        if i < radius or i >= len(seg) - radius:
+            out.append(point)
+            continue
+        wx = sorted(xs[i - radius:i + radius + 1])
+        wy = sorted(ys[i - radius:i + radius + 1])
+        candidate = [wx[len(wx) // 2], wy[len(wy) // 2], point[2], point[3]]
+        # Medians of x and y can land on the same spot for neighbouring bins.
+        # Drop the repeat: the ribbon sweep must never get a zero-length edge.
+        if out and math.hypot(candidate[0] - out[-1][0],
+                              candidate[1] - out[-1][1]) < 1e-6:
+            continue
+        out.append(candidate)
     return out
 
 
@@ -369,39 +422,35 @@ class TracedRoad:
         """Ordered, resampled centreline split wherever the road has a hole.
 
         Cells are a 2D grid, so one lane centre ends up as a two-cell-wide
-        ribbon of points; ordering those by arc length alone makes the line
-        zig-zag between neighbours. Binning by arc length and taking the median
-        inside each bin collapses them back onto one line.
+        ribbon of points. Binning by arc length collapses the ribbon, but the
+        median is wrong when a bin also holds an extrapolated look-ahead sample
+        metres off the lane: averaging the two drags the centreline into the
+        verge. Keep the sample closest to the car's own track instead.
 
         A hole is real information: nobody looked there, so the surface stops
-        instead of bridging the gap with a made-up strip.
+        instead of bridging it with a made-up strip. That is measured by
+        *missing arc length* between bins, not by the distance between their
+        chosen points: on a bend the lane model can wander a couple of metres
+        sideways while still observing every metre of road, and splitting on
+        that lateral jump was what turned one road into two pieces. Fragments
+        shorter than three samples are ordering debris, not road.
         """
         ordered = self._ordered(path)
         if not ordered:
             return []
-        bins: dict[int, list[tuple[float, list]]] = {}
-        for s, cell in ordered:
-            bins.setdefault(int(s // self.cell), []).append((s, cell))
-        line: list[list[float]] = []
-        for key in sorted(bins):
-            group = [cell for _, cell in bins[key]]
-            xs = sorted(c[0] for c in group)
-            ys = sorted(c[1] for c in group)
-            hs = [c[2] for c in group]
-            ns = [c[3] for c in group]
-            cos_mean = sum(math.cos(h) for h in hs) / len(hs)
-            sin_mean = sum(math.sin(h) for h in hs) / len(hs)
-            line.append([
-                round(xs[len(xs) // 2], 2),
-                round(ys[len(ys) // 2], 2),
-                round(math.atan2(sin_mean, cos_mean), 4),
-                round(sum(ns) / len(ns), 1),
-            ])
+        bins: dict[int, tuple[float, list]] = {}
+        for s, lateral, cell in ordered:
+            key = int(s // self.cell)
+            best = bins.get(key)
+            if best is None or lateral < best[0]:
+                bins[key] = (lateral, cell)
+        keys = sorted(bins)
+        line: list[list[float]] = [bins[key][1] for key in keys]
         out: list[list[list[float]]] = []
         current = [line[0]]
         for i in range(1, len(line)):
-            if math.hypot(line[i][0] - line[i - 1][0],
-                          line[i][1] - line[i - 1][1]) > max_gap:
+            unobserved = (keys[i] - keys[i - 1]) * self.cell
+            if unobserved > max_gap:
                 out.append(current)
                 current = [line[i]]
             else:
@@ -415,7 +464,7 @@ class TracedRoad:
             if math.hypot(head[0] - tail[0], head[1] - tail[1]) <= max_gap:
                 out[-1].extend(out[0])
                 out.pop(0)
-        return [self._fit(seg, window_m) for seg in out if len(seg) >= 2]
+        return [self._fit(seg, window_m) for seg in out if len(seg) >= 3]
 
     def _fit(self, seg: list[list[float]],
              window_m: float) -> list[list[float]]:
@@ -436,6 +485,9 @@ class TracedRoad:
         seg = _resample(seg, self.cell)
         if len(seg) < 5:
             return seg
+        # 2.5 m either side: wide enough to swallow the lane model's metre-scale
+        # sideways drift, short enough not to round the 15 m bends.
+        seg = _median_points(seg, max(2, int(round(2.5 / self.cell))))
         cum = [0.0]
         for i in range(1, len(seg)):
             cum.append(cum[-1] + math.hypot(seg[i][0] - seg[i - 1][0],
@@ -502,73 +554,67 @@ class TracedRoad:
             kappa = hf[1] if hf else 0.0
             out.append([round(cx[0], 2), round(cy[0], 2),
                         round(math.atan2(dy, dx), 4), src[3], round(kappa, 4)])
-        return out
+        return _drop_repeats(out)
 
 
-    def _ordered(self, path: list[list[float]]) -> list[tuple[float, list]]:
-        """``(arc length, cell)`` sorted by the *first* pass over each spot.
+    def _ordered(self, path: list[list[float]]
+                 ) -> list[tuple[float, float, list]]:
+        """``(arc length, lateral, cell)`` ordered by projection on the path.
 
-        Using the nearest path sample is ambiguous once the car has driven
-        several laps: one physical place then has several arc lengths, and the
-        sort tears a single straight into fragments. Recording the first
-        passage per grid cell keeps the parameter monotone.
+        Sorting by the first passage of the nearest path sample breaks as soon
+        as the cloud contains points the car has not driven: the lane model
+        reaches past the nose, and on a bend those extrapolations drift metres
+        to the side, so one physical place ends up with several arc lengths and
+        the polyline jumps between branches (the visible breaks).
+
+        Projecting every cell onto the driven polyline instead gives one
+        monotone coordinate. The lateral offset rides along so ``segments`` can
+        keep the sample that agrees with the car's track. Cells past the final
+        sample clamp to the end: an unfinished lap stops there rather than
+        inventing a straight chord across the last bend.
         """
         cells = self.cells()
         if not cells:
             return []
-        if len(path) < 3:
-            return [(0.0, cell) for cell in cells]
-        first: dict[tuple[int, int], float] = {}
+        if len(path) < 2:
+            return [(float(i), 0.0, cell) for i, cell in enumerate(cells)]
         cum = [0.0]
-        prev = path[0]
-        first[(int(math.floor(prev[0] / self.cell)),
-               int(math.floor(prev[1] / self.cell)))] = 0.0
-        for point in path[1:]:
-            cum.append(cum[-1] + math.hypot(point[0] - prev[0],
-                                            point[1] - prev[1]))
-            prev = point
-            key = (int(math.floor(point[0] / self.cell)),
-                   int(math.floor(point[1] / self.cell)))
-            first.setdefault(key, cum[-1])
-        reach = 4  # cells searched around a miss, ~2 m at cell=0.5
+        for i in range(1, len(path)):
+            cum.append(cum[-1] + math.hypot(path[i][0] - path[i - 1][0],
+                                            path[i][1] - path[i - 1][1]))
 
-        def passage(x: float, y: float) -> float:
-            ix = int(math.floor(x / self.cell))
-            iy = int(math.floor(y / self.cell))
-            best_d, best_s = float("inf"), None
-            for dx in range(-reach, reach + 1):
-                for dy in range(-reach, reach + 1):
-                    s = first.get((ix + dx, iy + dy))
-                    if s is None:
-                        continue
-                    cx = (ix + dx + 0.5) * self.cell
-                    cy = (iy + dy + 0.5) * self.cell
-                    d = (cx - x) ** 2 + (cy - y) ** 2
-                    if d < best_d:
-                        best_d, best_s = d, s
-            if best_s is not None:
-                return best_s
-            # A cell can sit ahead of anywhere the car has been yet (the lane
-            # model reaches 12 m past the nose). Project it onto the local path
-            # tangent so those points get an increasing arc length instead of
-            # collapsing onto the last visited sample.
-            best_i, best_d = 0, float("inf")
-            for i, point in enumerate(path):
-                d = (point[0] - x) ** 2 + (point[1] - y) ** 2
-                if d < best_d:
-                    best_d, best_i = d, i
-            i0 = min(best_i, len(path) - 2)
-            tx = path[i0 + 1][0] - path[i0][0]
-            ty = path[i0 + 1][1] - path[i0][1]
-            norm = math.hypot(tx, ty)
-            if norm < 1e-9:
-                return cum[best_i]
-            ahead = ((x - path[i0][0]) * tx + (y - path[i0][1]) * ty) / norm
-            return cum[best_i] + ahead
+        def project(x: float, y: float) -> tuple[float, float]:
+            best_d2 = float("inf")
+            best_s = 0.0
+            for i in range(len(path) - 1):
+                ax, ay = path[i][0], path[i][1]
+                dx = path[i + 1][0] - ax
+                dy = path[i + 1][1] - ay
+                length2 = dx * dx + dy * dy
+                if length2 < 1e-12:
+                    t = 0.0
+                else:
+                    t = ((x - ax) * dx + (y - ay) * dy) / length2
+                    # Clamp to the segment. The lane model sees 7-12 m past
+                    # the nose; extrapolating those cells along the last chord
+                    # is a straight line across a bend (sagitta L^2/2R is
+                    # ~5 m at 12 m and R=15), which leaves the tail floating
+                    # metres off the road. Clamped, that tail folds into the
+                    # final bin and the surface simply ends where the car did.
+                    t = min(1.0, max(0.0, t))
+                px, py = ax + t * dx, ay + t * dy
+                d2 = (x - px) ** 2 + (y - py) ** 2
+                if d2 < best_d2:
+                    best_d2 = d2
+                    best_s = cum[i] + t * math.sqrt(length2)
+            return math.sqrt(best_d2), best_s
 
-        keyed = [(passage(cell[0], cell[1]), cell) for cell in cells]
-        keyed.sort(key=lambda item: item[0])
-        return keyed
+        out: list[tuple[float, float, list]] = []
+        for cell in cells:
+            lateral, s = project(cell[0], cell[1])
+            out.append((s, lateral, cell))
+        out.sort(key=lambda item: item[0])
+        return out
 
     def score(self, spacing: float = 1.0) -> dict:
         """Lateral distance from each cell to the map centreline.
@@ -902,10 +948,18 @@ def copy_prop_models(props: list[dict], out_dir: Path) -> int:
     return copied
 
 
-def write_index(out_root: Path) -> None:
-    """Register exported runs so the viewer can open without ?scene=."""
+def write_index(out_root: Path, preferred: str | None = None) -> None:
+    """Register exported runs so the viewer can open without ?scene=.
+
+    ``preferred`` (the run just exported) is listed first: opening the bare
+    viewer then shows the run the player picked, not whichever run happens to
+    have the newest timestamp.
+    """
+    runs = sorted(out_root.glob("run_*"), reverse=True)
+    if preferred:
+        runs.sort(key=lambda path: path.name != preferred)
     entries = []
-    for run_dir in sorted(out_root.glob("run_*"), reverse=True):
+    for run_dir in runs:
         scene_path = run_dir / "scene.json"
         if not scene_path.is_file():
             continue
@@ -916,6 +970,7 @@ def write_index(out_root: Path) -> None:
         entries.append({
             "run": run_dir.name,
             "scene": f"{run_dir.name}/scene.json",
+            "world": meta.get("world"),
             "frames": meta.get("frames"),
             "road_source": meta.get("road_source"),
         })
@@ -931,6 +986,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
     records = read_trace(run_dir)
     if not records:
         raise SystemExit(f"no usable trace records in {run_dir}")
+    run_meta = read_run_meta(run_dir)
     frames = frame_files(run_dir)
     fusion = RadarFusion(load_radar_config())
     lane_width = load_lane_width()
@@ -1102,6 +1158,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
         "version": 1,
         "meta": {
             "run": run_dir.name,
+            "world": str(run_meta.get("world") or ""),
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "source": "control.jsonl (offline)",
             "coordinate": ("webots-world: X/Y ground plane, Z up, "
@@ -1123,7 +1180,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
     scene_path = out_dir / "scene.json"
     scene_path.write_text(json.dumps(scene, separators=(",", ":")),
                           encoding="utf-8")
-    write_index(out_dir.parent)
+    write_index(out_dir.parent, preferred=out_dir.name)
     summary = {
         "scene": str(scene_path),
         "frames": len(scene_frames),

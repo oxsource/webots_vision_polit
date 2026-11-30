@@ -457,10 +457,12 @@ make regression-follow
 
 ```bash
 make sr-record    # Webots 里录 45 s（相机识别路边景物），产物在 server/artifacts
-make sr-play      # 导出最新 run，并在 :8000 起 viewer（会打印 URL）
+make sr-play      # 导出最近一次 track.wbt 的 run，并在 :8000 起 viewer（会打印 URL）
 ```
 
-`sr-record` 自己起 server 和 headless Webots，`sr-play` 自己挑最新的 run，不需要传 `SR_RUN`、`SR_ROAD` 或 `PYTHON`。时长用 `SR_SECONDS=90` 覆盖。
+`sr-record` 自己起 server 和 headless Webots，`sr-play` 自己挑 run，不需要传 `SR_RUN`、`SR_ROAD` 或 `PYTHON`。时长用 `SR_SECONDS=90` 覆盖。
+
+选 run 的规则：server 把客户端上报的世界名写进 `run.json`，`sr-play` 只接受 `SR_WORLD`（默认 `track.wbt`）录的那一次，避免把 smoke/跟车/避障的录像当成 SR 场景；旧录像没有 `run.json` 时回退到最新一次并打印 warning，也可以显式 `SR_RUN=...` 指定。
 
 需要细粒度控制时还有：
 

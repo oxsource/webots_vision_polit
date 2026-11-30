@@ -73,6 +73,23 @@ class RunLogger:
         self._media_worker.start()
         print(f"[logger] run directory: {self.run_dir}", flush=True)
 
+    def note_client(self, info: dict) -> None:
+        """Persist what world/protocol the client reported for this run.
+
+        A run directory name only carries a timestamp, so ``sr-play`` cannot
+        tell an SR lap from an obstacle or lead-car session. Writing the hello
+        here lets the exporter and the player pick the right recording instead
+        of guessing from the newest directory.
+        """
+        record = {
+            "world": str(info.get("world") or ""),
+            "track": info.get("track"),
+            "vehicle": info.get("vehicle"),
+            "camera": info.get("camera"),
+        }
+        (self.run_dir / "run.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+
     def log(self, seq: int, header: dict, control: Control, latency_ms: float,
             jpeg_bytes: int, gt: dict | None = None,
             fault: str | None = None) -> None:

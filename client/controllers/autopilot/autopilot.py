@@ -12,6 +12,7 @@ No perception or planning here; those live in server/.
 from __future__ import annotations
 
 import json
+import os
 import select
 import socket
 import time
@@ -240,9 +241,16 @@ def main() -> None:
         flush=True,
     )
 
+    world = ""
+    try:
+        world = os.path.basename(driver.getWorldPath())
+    except Exception:
+        pass
+
     hello = {
         "proto": VERSION,
         "client": "webots-R2025a",
+        "world": world,
         "track": config.get("track", "unknown"),
         "vehicle": {"wheelbase": 2.6, "max_steer": max_steer, "max_speed": max_speed},
         "camera": {"w": width, "h": height, "fov": fov, "enc": "jpeg",

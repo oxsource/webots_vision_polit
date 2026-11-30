@@ -263,6 +263,7 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
                   run_id: str) -> None:
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     client_info = handshake(conn, run_id, pipeline.max_speed, teleop.snapshot().mode)
+    logger.note_client(client_info)
     print(f"[server] client connected from {addr}", flush=True)
 
     display_enabled = args.display

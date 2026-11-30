@@ -10,8 +10,9 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from tools.sr_scene_export import (  # noqa: E402
-    ROAD_PROFILE, _model_extent, export, load_lane_reference, place_props,
-    props_from_blocks, seen_block_ids,
+    ROAD_PROFILE, TracedRoad, _model_extent, export, load_lane_reference,
+    place_props, props_from_blocks, read_run_meta, seen_block_ids,
+    write_index,
 )
 
 
@@ -55,6 +56,93 @@ class SrSceneExportTests(unittest.TestCase):
             for item in records:
                 handle.write(json.dumps(item) + "\n")
         return run
+
+    def seed_cells(self, trace: TracedRoad, points, n: int = 5) -> None:
+        """Fill the trace grid directly so ordering can be tested in isolation.
+
+        ``_cells`` stores per-cell sums, not averages, so a cell means
+        ``(x*n, y*n, cos*n, sin*n, n)`` exactly like ``_mark`` leaves it.
+        """
+        for x, y, heading in points:
+            key = (int(math.floor(x / trace.cell)),
+                   int(math.floor(y / trace.cell)))
+            trace._cells[key] = [x * n, y * n, math.cos(heading) * n,
+                                 math.sin(heading) * n, float(n)]
+
+    def test_trace_keeps_drifted_lookahead_out_of_the_centreline(self):
+        # A lane model that reaches metres to the side on a bend must not be
+        # averaged in: the bin keeps the sample closest to the car's track.
+        trace = TracedRoad(7.0)
+        self.seed_cells(trace, [(i * 0.5, 0.0, 0.0) for i in range(41)])
+        self.seed_cells(trace, [(i * 0.5, 1.5, 0.0) for i in range(41)], n=1)
+        segs = trace.segments([[-5.0, 0.0], [35.0, 0.0]])
+        self.assertEqual(len(segs), 1)
+        self.assertLess(max(abs(p[1]) for p in segs[0]), 0.2)
+
+    def test_trace_drops_two_point_fragments(self):
+        trace = TracedRoad(7.0)
+        self.seed_cells(trace, [(i * 0.5, 0.0, 0.0) for i in range(41)])
+        # Two isolated cells well past the main line: ordering debris, not road.
+        self.seed_cells(trace, [(30.0, 0.0, 0.0), (30.5, 0.0, 0.0)])
+        segs = trace.segments([[-5.0, 0.0], [35.0, 0.0]])
+        self.assertEqual(len(segs), 1)
+
+    def test_trace_splits_at_a_real_hole(self):
+        trace = TracedRoad(7.0)
+        self.seed_cells(trace, [(i * 0.5, 0.0, 0.0) for i in range(21)])
+        self.seed_cells(trace, [(15.0 + i * 0.5, 0.0, 0.0) for i in range(21)])
+        segs = trace.segments([[-5.0, 0.0], [35.0, 0.0]])
+        self.assertEqual(len(segs), 2)
+
+    def test_trace_removes_isolated_lateral_spikes(self):
+        # One bin where the lane model jumped 2 m sideways must not survive as
+        # a kink in the rendered ribbon; the median filter along the road
+        # replaces it with its neighbours.
+        trace = TracedRoad(7.0)
+        points = [(i * 0.5, 0.0, 0.0) for i in range(41)]
+        points[20] = (10.0, 2.0, 0.0)
+        self.seed_cells(trace, points)
+        segs = trace.segments([[-5.0, 0.0], [35.0, 0.0]])
+        self.assertEqual(len(segs), 1)
+        self.assertLess(max(abs(p[1]) for p in segs[0]), 0.5)
+
+    def test_trace_stays_joined_across_a_lateral_wobble(self):
+        # Every arc-length bin is observed; the lane model just wanders 3 m
+        # sideways on the bend. That is noise, not a hole, and used to split
+        # one road into two pieces because the split tested point distance.
+        trace = TracedRoad(7.0)
+        points = [(i * 0.5, 0.0, 0.0) for i in range(21)]
+        points += [(10.0 + i * 0.5, 3.0, 0.0) for i in range(21)]
+        self.seed_cells(trace, points)
+        segs = trace.segments([[-5.0, 0.0], [35.0, 0.0]])
+        self.assertEqual(len(segs), 1)
+
+    def test_export_records_the_world_in_meta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self.write_run(root, [record()])
+            (run / "run.json").write_text(
+                json.dumps({"world": "track.wbt"}), encoding="utf-8")
+            self.assertEqual(read_run_meta(run)["world"], "track.wbt")
+            out = root / "out"
+            export(run, out, road="map")
+            scene = json.loads((out / "scene.json").read_text(encoding="utf-8"))
+            self.assertEqual(scene["meta"]["world"], "track.wbt")
+
+    def test_index_lists_the_exported_run_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, world in (("run_20260101-000000", "track.wbt"),
+                                ("run_20260102-000000", "track_obstacle.wbt")):
+                run = root / name
+                run.mkdir()
+                meta = {"frames": 1, "road_source": "sensor", "world": world}
+                (run / "scene.json").write_text(
+                    json.dumps({"meta": meta}), encoding="utf-8")
+            write_index(root, preferred="run_20260101-000000")
+            index = json.loads((root / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(index["runs"][0]["run"], "run_20260101-000000")
+            self.assertEqual(index["runs"][0]["world"], "track.wbt")
 
     def test_export_minimal_scene(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -100,8 +188,10 @@ class SrSceneExportTests(unittest.TestCase):
     def test_sensor_road_is_built_from_lane_model_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            # Long enough that the car drives through the 7-12 m look-ahead
+            # instead of leaving the whole trace ahead of its own path.
             rows = [record(seq=i + 1, sim_time=0.05 * i, x=10.0 + 0.5 * i, y=20.0)
-                    for i in range(12)]
+                    for i in range(40)]
             run = self.write_run(root, rows)
             out = root / "out"
             summary = export(run, out)
@@ -138,7 +228,9 @@ class SrSceneExportTests(unittest.TestCase):
         e = radius * (1.0 - math.cos(dtheta))
         psi = dtheta
         rows = []
-        for i in range(40):
+        # 40 m of bend: the fit reads curvature from a smoothed heading, and a
+        # short segment is all edge, which flattens the estimate at both ends.
+        for i in range(80):
             s = i * 0.5
             ang = s / radius
             rec = record(seq=i + 1, sim_time=0.05 * i,
