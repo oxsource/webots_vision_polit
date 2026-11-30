@@ -76,26 +76,6 @@
       "length": 4.8,
       "width": 2.4,
       "cars": true
-    },
-    "markings": {
-      "crosswalks": [
-        38.0,
-        152.0
-      ],
-      "arrows": [
-        {
-          "s": 20.0,
-          "lane": 0
-        },
-        {
-          "s": 130.0,
-          "lane": 0
-        },
-        {
-          "s": 168.0,
-          "lane": 0
-        }
-      ]
     }
   }
 }

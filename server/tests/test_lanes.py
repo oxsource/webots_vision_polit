@@ -262,13 +262,12 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(obs.valid)
         self.assertAlmostEqual(obs.e, 0.0, delta=0.1)
 
-    def test_mark_kind_separates_solid_from_dashed(self):
-        # Measured in the original frame over a whole dash cycle: a solid
-        # boundary fills 0.96, the dashed centre line 0.80.
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 96, 0), [])[0], "solid")
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 80, 80), [])[0], "dashed")
-        # Between the two it must stay unclassified rather than guess.
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 86, 0), [])[0], "unknown")
+    def test_mark_kind_leaves_style_unclassified(self):
+        # Style cannot be called from the fill yet: the yellow centre line
+        # reads 0.75 while the white boundary reads 0.49, because the boundary
+        # loses contrast past ~10 m. Reporting a guess would be worse.
+        for cover in ((100, 96, 0), (100, 75, 75), (100, 40, 0)):
+            self.assertEqual(LaneDetector._mark_kind(None, cover, [])[0], "unknown")
         self.assertEqual(LaneDetector._mark_kind(None, None, [])[0], "unknown")
         self.assertEqual(LaneDetector._mark_kind(None, (0, 0, 0), [])[0], "unknown")
 
@@ -280,8 +279,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(LaneDetector._mark_kind(None, (100, 80, 20), [])[1], "yellow")
 
     def test_mark_fill_pools_over_frames(self):
-        # One frame inside a dash looks fully inked; pooling with frames from
-        # the gap brings the fill down towards the duty cycle.
         history = []
         for inked in (55, 0, 55, 0):
             LaneDetector._mark_kind(None, (55, inked, 0), history)

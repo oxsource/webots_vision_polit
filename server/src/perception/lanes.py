@@ -342,14 +342,29 @@ class LaneDetector:
         hsv_img = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         # The frame is darker than the warped view, so this threshold is its
         # own: reusing the BEV one drops the far end of every line.
-        white_img = cv2.inRange(hsv_img, (0, 0, self.value_min - 65),
-                                (180, self.saturation_max + 15, 255))
+        # Bright *and* neutral. Lowering the brightness alone let grey asphalt
+        # (V 60-80, S 30-50) read as paint, which filled every dash gap.
+        white_img = cv2.inRange(hsv_img, (0, 0, self.value_min - 40),
+                                (180, 40, 255))
+        # Inked/not-inked uses the strict yellow mask. The soft one also picks
+        # up warm asphalt once the road is bare, which fills every gap in a
+        # dashed line and makes it read as solid.
+        mark_img = cv2.bitwise_or(
+            white_img,
+            cv2.inRange(
+                hsv_img,
+                (self.yellow_hue[0], self.yellow_saturation_min,
+                 self.yellow_value_min),
+                (self.yellow_hue[1], 255, 255),
+            ),
+        )
+        # Colour only: the soft mask, because warping and distance wash the
+        # paint out and the strict one misses the far end.
         yellow_img = cv2.inRange(
             hsv_img,
             (self.yellow_hue[0], self.yellow_saturation_soft, self.yellow_value_soft),
             (self.yellow_hue[1], 255, 255),
         )
-        mark_img = cv2.bitwise_or(white_img, yellow_img)
 
         self._expire_memory(now)
         prior = self._center
@@ -535,17 +550,14 @@ class LaneDetector:
         sum_inked = sum(i for i, _ in history)
         sum_total = sum(t for _, t in history)
         fill = sum_inked / sum_total if sum_total else 0.0
-        # Measured in the original frame over 6.5-16 m (a whole dash cycle):
-        # a solid boundary fills 0.96, the dashed centre line 0.80. The fill is
-        # higher than the nominal 0.41 duty cycle because a 5x5 probe around a
-        # sample touches the neighbouring dash, but the gap between the two is
-        # stable across the run, which is what the threshold rides on.
-        if fill >= 0.88:
-            style = "solid"
-        elif fill <= 0.85:
-            style = "dashed"
-        else:
-            style = "unknown"
+        # Style stays unclassified. The yellow centre line measures 0.75, but
+        # the white boundary measures 0.49: past ~10 m its contrast against the
+        # road is too low for a global threshold, and relaxing the threshold
+        # instead lets grey asphalt count as paint. The earlier 0.96 for the
+        # boundary was inflated by the zebra crossing lying across it; with the
+        # crossing gone the real figure shows up. Fill is reported so the next
+        # attempt can be checked against it.
+        style = "unknown"
         # A white boundary carries no yellow at all, while a dashed centre
         # line is only inked on its dash, so 0.5 was right on the boundary and
         # flipped with the warping. Anything with a real yellow share is yellow.
