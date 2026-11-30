@@ -168,6 +168,60 @@ def to_world(ex: float, ey: float, yaw: float,
             ey + forward * sin_yaw + lateral * cos_yaw)
 
 
+def _median_filter(values: list[float], radius: int) -> list[float]:
+    out = []
+    for i in range(len(values)):
+        window = sorted(values[max(0, i - radius):min(len(values), i + radius + 1)])
+        out.append(window[len(window) // 2])
+    return out
+
+
+def _gauss_filter(values: list[float], sigma: float) -> list[float]:
+    if sigma <= 0:
+        return list(values)
+    radius = max(1, int(3 * sigma))
+    kernel = [math.exp(-0.5 * (k / sigma) ** 2) for k in range(-radius, radius + 1)]
+    total = sum(kernel)
+    kernel = [k / total for k in kernel]
+    n = len(values)
+    out = []
+    for i in range(n):
+        acc = 0.0
+        for j, weight in enumerate(kernel):
+            acc += values[min(n - 1, max(0, i + j - radius))] * weight
+        out.append(acc)
+    return out
+
+
+def _unwrap(values: list[float]) -> list[float]:
+    out = [values[0]] if values else []
+    for value in values[1:]:
+        delta = value - out[-1]
+        while delta > math.pi:
+            delta -= 2 * math.pi
+        while delta < -math.pi:
+            delta += 2 * math.pi
+        out.append(out[-1] + delta)
+    return out
+
+
+def _linear_fit(ts: list[float], vs: list[float]) -> list[float] | None:
+    """Least-squares ``[c0, c1]`` for ``v(t) = c0 + c1 t``."""
+    n = len(ts)
+    if n < 3:
+        return None
+    st = sum(ts)
+    stt = sum(t * t for t in ts)
+    sv = sum(vs)
+    stv = sum(t * v for t, v in zip(ts, vs))
+    det = n * stt - st * st
+    if abs(det) < 1e-12:
+        return None
+    c1 = (n * stv - st * sv) / det
+    c0 = (sv - c1 * st) / n
+    return [c0, c1]
+
+
 def _quadratic_fit(ts: list[float], vs: list[float]) -> list[float] | None:
     """Least-squares ``[c0, c1, c2]`` for ``v(t) = c0 + c1 t + c2 t^2``.
 
@@ -311,7 +365,7 @@ class TracedRoad:
         return out
 
     def segments(self, path: list[list[float]], max_gap: float = 2.5,
-                 window_m: float = 15.0) -> list[list[list[float]]]:
+                 window_m: float = 20.0) -> list[list[list[float]]]:
         """Ordered, resampled centreline split wherever the road has a hole.
 
         Cells are a 2D grid, so one lane centre ends up as a two-cell-wide
@@ -399,6 +453,14 @@ class TracedRoad:
         for i in range(1, len(pts)):
             run.append(run[-1] + math.hypot(pts[i][0] - pts[i - 1][0],
                                             pts[i][1] - pts[i - 1][1]))
+        # Heading comes from the measurement, not from the fitted tangent. The
+        # accumulated centreline carries ~0.3 m of lateral noise, so its second
+        # derivative (what we were using for curvature) swings far wider than
+        # any road: the perceived lane kappa reaches +-0.23 1/m while the
+        # measured yaw, smoothed, stays inside +-0.08.
+        sigma_steps = 2.0 / self.cell
+        measured = _unwrap([p[2] for p in pts])
+        measured = _gauss_filter(_median_filter(measured, 2), sigma_steps)
         out: list[list[float]] = []
         for k in range(pad, pad + len(seg)):
             anchor = run[k]
@@ -424,6 +486,7 @@ class TracedRoad:
             src = seg[k - pad] if pad else seg[k]
             cx = _quadratic_fit(ts, xs)
             cy = _quadratic_fit(ts, ys)
+            hf = _linear_fit(ts, [measured[j] for j in range(start, end)])
             if cx is None or cy is None:
                 out.append(src)
                 continue
@@ -432,11 +495,13 @@ class TracedRoad:
             if norm < 1e-9:
                 out.append(src)
                 continue
-            heading = math.atan2(dy, dx)
-            # kappa = (x'y'' - y'x'') / (x'^2+y'^2)^(3/2), with x''=2*c2
-            kappa = (dx * 2 * cy[2] - dy * 2 * cx[2]) / (norm ** 3)
+            # Curvature comes from the measured heading (the perceived lane
+            # kappa swings +-0.23 1/m, the measured yaw only +-0.08); the
+            # strip's own heading stays the geometric tangent so the surface
+            # never shears against its centreline.
+            kappa = hf[1] if hf else 0.0
             out.append([round(cx[0], 2), round(cy[0], 2),
-                        round(heading, 4), src[3], round(kappa, 4)])
+                        round(math.atan2(dy, dx), 4), src[3], round(kappa, 4)])
         return out
 
 
