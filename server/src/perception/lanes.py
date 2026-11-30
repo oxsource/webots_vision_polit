@@ -550,16 +550,13 @@ class LaneDetector:
         sum_inked = sum(i for i, _ in history)
         sum_total = sum(t for _, t in history)
         fill = sum_inked / sum_total if sum_total else 0.0
-        # At 1280x960 the two populations separate: the dashed centre line sits
-        # at 0.47-0.54 over a whole dash cycle, the solid boundary at 0.84.
-        # Frames where the boundary measured 0.0 are measurement failures, not
-        # a dashed line, so the low band is left unclassified as well.
-        if fill >= 0.80:
-            style = "solid"
-        elif 0.40 <= fill <= 0.58:
-            style = "dashed"
-        else:
-            style = "unknown"
+        # Style stays unclassified. It has been retried three times and each
+        # time the number it depends on moved: with 0.9 m tiles the dashed line
+        # read 0.75, with one 3 m box per dash it reads 0.77 while the solid
+        # boundary reads 0.54 -- the order is wrong, because a 6.5 m sampling
+        # window cannot contain a 9 m dash cycle and the samples fall where
+        # they fall. Fill is reported so the next attempt starts from data.
+        style = "unknown"
         # A white boundary carries no yellow at all, while a dashed centre
         # line is only inked on its dash, so 0.5 was right on the boundary and
         # flipped with the warping. Anything with a real yellow share is yellow.

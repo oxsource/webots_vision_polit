@@ -262,15 +262,11 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(obs.valid)
         self.assertAlmostEqual(obs.e, 0.0, delta=0.1)
 
-    def test_mark_kind_separates_the_two_measured_bands(self):
-        # At 1280x960 the populations separate: dashed centre line 0.47-0.54,
-        # solid boundary 0.84. Between them, and below the dashed band, the
-        # answer stays unknown -- a frame where the boundary measured 0.0 is a
-        # measurement failure, not a dashed line.
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 84, 0), [])[0], "solid")
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 50, 50), [])[0], "dashed")
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 65, 0), [])[0], "unknown")
-        self.assertEqual(LaneDetector._mark_kind(None, (100, 10, 0), [])[0], "unknown")
+    def test_mark_kind_leaves_style_unclassified(self):
+        # Style is not callable yet: the fill it would use depends on how the
+        # markings happen to be tessellated, not on whether they are dashed.
+        for cover in ((100, 88, 0), (100, 77, 77), (100, 54, 0), (100, 5, 0)):
+            self.assertEqual(LaneDetector._mark_kind(None, cover, [])[0], "unknown")
         self.assertEqual(LaneDetector._mark_kind(None, None, [])[0], "unknown")
 
     def test_mark_kind_reports_colour(self):

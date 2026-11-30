@@ -48,7 +48,11 @@ def line_solids(track: Track) -> list[str]:
     """
     total = track.length
     spacing = 0.9
-    length = 1.0
+    # Exactly abutting, never overlapping. A 1.0 m box on a 0.9 m pitch put
+    # 0.1 m of every segment inside its neighbour at the same height, and the
+    # coincident faces flickered bright -- the centre line looked white where
+    # the overlaps were.
+    length = spacing
     half_road = track.road_width / 2.0
     road_cfg = track.scenery.get("road", {}) if isinstance(track.scenery, dict) else {}
     if not isinstance(road_cfg, dict):
@@ -69,7 +73,9 @@ def line_solids(track: Track) -> list[str]:
     out: list[str] = []
 
     def emit(name: str, offset: float, s: float,
-             color: str = "0.95 0.95 0.90") -> None:
+             color: str = "0.95 0.95 0.90",
+             span: float | None = None) -> None:
+        size = length if span is None else span
         x, y, yaw, _ = track.pose(s)
         nx, ny = -math.sin(yaw), math.cos(yaw)
         out.append(
@@ -79,7 +85,7 @@ def line_solids(track: Track) -> list[str]:
             f"  rotation 0 0 1 {yaw:.5f}\n"
             "  children [ Shape { appearance Appearance { material Material { "
             f"diffuseColor {color} }} }} geometry Box {{ "
-            f"size {length:.2f} {track.line_width:.2f} 0.02 }} }} ]\n"
+            f"size {size:.2f} {track.line_width:.2f} 0.02 }} }} ]\n"
             "}"
         )
 
@@ -87,11 +93,15 @@ def line_solids(track: Track) -> list[str]:
         for i in range(count):
             emit(f"lane_{label}_{i:03d}", side * half_road, i * spacing)
 
-    for i in range(count):
-        s = i * spacing
-        if s % period >= dash:
-            continue
-        emit(f"lane_center_{i:03d}", 0.0, s, color=centre_colour)
+    # One box per dash rather than a run of 0.9 m tiles. Tiling a 3 m dash
+    # from short segments left a seam every 0.9 m, and a seam on a thin bright
+    # line is a place where the mask breaks.
+    for i in range(int(total / period) + 1):
+        s0 = i * period
+        if s0 + dash > total:
+            break
+        emit(f"lane_center_{i:03d}", 0.0, s0 + dash / 2.0,
+             color=centre_colour, span=dash)
     return out
 
 
