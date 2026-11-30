@@ -47,9 +47,13 @@
 | `truth_fed_back` | bool | 必须为 `false`——真值未回灌感知/规划/控制 |
 | `lane_width_m` | float | 当前 3.5 |
 | `lane_reference_m` | float | 车道模型参考点，当前 7.0 |
+| `ego_model` | str | 自车用的 kit 模型（相对 `models/`，不含 `.glb`），当前 `veiculos/caminhao` |
+| `ego_length_m` | float | 自车模型的目标车长，当前 4.6；渲染器按 glb 长度等比缩放 |
 | `sample_stride` | int | 抽帧步长 |
 | `frames` | int | 帧数 |
 | `sensors` | obj | `camera_hfov_rad`(1.2)、`radar_hfov_rad`(1.6)、`radar_range_m`(80) |
+
+`ego_model` 的 glb 会被拷进 `<run>/models/`（和 props 一样），自车模型缺失时渲染器退回方块。
 
 ### 3.2 `static`——与播放进度无关的累积层
 
@@ -92,6 +96,7 @@ static.road.profile [[offset, height, kind], ...]  横断面，沿中心线扫�
 7. `z` 是离地高度（一般 0，资产锚点在底面中心）。
 8. **资产不得铺成路面**。道路是几何，走 `static.road.profile` 扫掠；`ruas/*` tile 只借配色比例，不参与铺装。刚性 tile 拼曲线必然留楔形缝（缝宽 ≈ `L²/(8R)`），这是数学，不是调参能消掉的。
 9. `static.blocks_seen` / `static.blocks_total` 是识别覆盖率。两者不等说明车没走完一圈或视野没扫到——这是信息，不是缺陷，不要用随机布点把它补齐。
+10. `id` = `scenery_blocks.json` 里的块编号，仅用于区分识别资产与 synthetic 兜底。可见性按**相机识别范围**判断：距自车 ≤ `meta.sensors.recognition_range_m`（80 m）且在水平视场 `camera_hfov_rad` 内才画，离开范围淡出。不要按“首次识别时间”一放到底；synthetic 路径无 `id`，按全程可见处理。
 
 `static.road` 的语义：
 

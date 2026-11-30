@@ -85,32 +85,6 @@ nose.position.set(2.35, 0, 0.55);
 egoGroup.add(body, cabin, nose);
 scene.add(egoGroup);
 
-function sectorFan(hfov, inner, outer, color, opacity) {
-  const segments = 28;
-  const positions = [];
-  const point = (r, a) => [r * Math.cos(a), r * Math.sin(a), 0.055];
-  for (let i = 0; i < segments; i += 1) {
-    const a0 = -hfov / 2 + (hfov * i) / segments;
-    const a1 = -hfov / 2 + (hfov * (i + 1)) / segments;
-    const i0 = point(inner, a0);
-    const o0 = point(outer, a0);
-    const o1 = point(outer, a1);
-    const i1 = point(inner, a1);
-    positions.push(...i0, ...o0, ...o1, ...i0, ...o1, ...i1);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-    color, transparent: true, opacity, depthWrite: false,
-    side: THREE.DoubleSide,
-  }));
-  mesh.renderOrder = 1;
-  return mesh;
-}
-
-const sensorGroup = new THREE.Group();
-egoGroup.add(sensorGroup);
-
 const LANE_N = 24;
 const laneBand = new THREE.Mesh(new THREE.BufferGeometry(),
   new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true,
@@ -238,17 +212,6 @@ function buildRibbon(left, right, color, yOffset = 0) {
   scene.add(mesh);
 }
 
-function buildSensors(meta) {
-  const sensors = meta.sensors || {};
-  const camera = sensors.camera_hfov_rad ?? 1.2;
-  const radar = sensors.radar_hfov_rad ?? 1.6;
-  const range = sensors.radar_range_m ?? 80;
-  sensorGroup.add(sectorFan(camera, 2.2, Math.min(30, range),
-    0x4fc3ff, 0.07));
-  sensorGroup.add(sectorFan(radar, 2.2, Math.min(46, range),
-    0xb18cff, 0.035));
-}
-
 const ROAD_AHEAD_M = 80;
 const ROAD_BEHIND_M = 28;
 const FADE_AHEAD = [55, 75];
@@ -282,6 +245,9 @@ function setAllAlpha(road, alpha) {
 
 const propGroup = new THREE.Group();
 scene.add(propGroup);
+const propInstances = [];
+const _propTmp = new THREE.Matrix4();
+const _propScale = new THREE.Matrix4();
 const roadTiles = [];
 const ROAD_TILE_RANGE = 78;
 // Scaling to ~0 instead of 0 keeps the normal matrix invertible.
@@ -336,11 +302,30 @@ async function buildProps(props, scenePath) {
     for (const source of sources) {
       const mesh = new THREE.InstancedMesh(source.geometry, source.material,
         items.length);
-      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
-      mesh.instanceMatrix.needsUpdate = true;
       mesh.frustumCulled = false;
+      const isRoad = items[0].kind === 'road';
+      items.forEach((prop, i) => {
+        if (isRoad) {
+          mesh.setMatrixAt(i, matrices[i]);
+          return;
+        }
+        // Start hidden; updateProps() reveals it once it enters the camera's
+        // recognition range.
+        mesh.setMatrixAt(i, HIDDEN_MATRIX);
+        propInstances.push({
+          mesh,
+          index: i,
+          base: matrices[i].clone(),
+          id: Number.isFinite(prop.id) ? prop.id : null,
+          x: Number(prop.x) || 0,
+          y: Number(prop.y) || 0,
+          f: 0,
+          last: -1,
+        });
+      });
+      mesh.instanceMatrix.needsUpdate = true;
       propGroup.add(mesh);
-      if (items[0].kind === 'road') {
+      if (isRoad) {
         roadTiles.push({
           mesh,
           items,
@@ -351,7 +336,86 @@ async function buildProps(props, scenePath) {
     }
     loaded += items.length;
   }
+  updateProps(egoAt(state.time), 0.05);
   if (window.__sr) window.__sr.props = { requested: props.length, loaded };
+}
+
+// A prop is drawn only while it sits inside the camera's recognition volume:
+// within `recognition_range_m` and inside the horizontal field of view ahead.
+// Scenery therefore scans in as the ego approaches and drops out once passed,
+// instead of being revealed once and staying. The instance grows from the
+// ground about its own anchor.
+const _propDir = new THREE.Vector2();
+function updateProps(ego, dt) {
+  const sensors = (state.data.meta || {}).sensors || {};
+  const range = Number(sensors.recognition_range_m ?? 80);
+  const halfFov = Number(sensors.camera_hfov_rad ?? 1.2) / 2 + 0.10;
+  const cosFov = Math.cos(halfFov);
+  const fwdX = Math.cos(ego.yaw);
+  const fwdY = Math.sin(ego.yaw);
+  const step = Math.max(dt, 1e-3);
+  const ramp = 1 - Math.exp(-step / 0.15);
+  const dirty = new Set();
+  for (const inst of propInstances) {
+    let want = 1;
+    if (inst.id != null) {
+      _propDir.set(inst.x - ego.x, inst.y - ego.y);
+      const d = _propDir.length();
+      if (d > range) {
+        want = 0;
+      } else if (d > 8) {
+        // Inside the forward cone (plus a small margin), or very close.
+        const cos = (_propDir.x * fwdX + _propDir.y * fwdY) / d;
+        if (cos < cosFov) want = 0;
+      }
+    }
+    let f = inst.f + (want - inst.f) * ramp;
+    if (want === 0 && f < 0.05) f = 0;
+    if (want === 1 && f > 0.98) f = 1;
+    if (Math.abs(f - inst.last) < 0.004) continue;
+    inst.f = f;
+    inst.last = f;
+    const s = f > 0 ? f : 1e-4;
+    _propScale.makeScale(s, s, s);
+    _propTmp.multiplyMatrices(inst.base, _propScale);
+    inst.mesh.setMatrixAt(inst.index, _propTmp);
+    dirty.add(inst.mesh);
+  }
+  for (const mesh of dirty) mesh.instanceMatrix.needsUpdate = true;
+}
+
+const egoBoxParts = [body, cabin, nose];
+
+// Replace the blocky ego with the kit model the simulator used. glTF is
+// Y-up with the front along -Z; inside egoGroup (which carries the yaw) the
+// front must point along +X, so Rx(+90) then Rz(-90).
+async function buildEgoModel(sceneUrl, meta) {
+  const model = meta?.ego_model;
+  if (!model) { window.__egoModel = 'none'; return; }
+  window.__egoModel = 'loading';
+  const target = Number(meta?.ego_length_m) || 4.6;
+  const base = new URL('models/', new URL(sceneUrl, location.href));
+  try {
+    const gltf = await new GLTFLoader().loadAsync(
+      new URL(`${model}.glb`, base).href);
+    const holder = new THREE.Group();
+    holder.add(gltf.scene);
+    holder.quaternion
+      .setFromAxisAngle(new THREE.Vector3(0, 0, 1), -Math.PI / 2)
+      .multiply(PROP_ROT_X);
+    let box = new THREE.Box3().setFromObject(holder);
+    const size = box.getSize(new THREE.Vector3());
+    holder.scale.setScalar(target / Math.max(size.x, 1e-6));
+    box = new THREE.Box3().setFromObject(holder);
+    const centre = box.getCenter(new THREE.Vector3());
+    holder.position.set(-centre.x, -centre.y, -box.min.z);
+    egoGroup.add(holder);
+    for (const part of egoBoxParts) part.visible = false;
+    window.__egoModel = 'ok';
+  } catch (err) {
+    window.__egoModel = `fail: ${err.message}`;
+    console.warn(`ego model ${model} failed: ${err.message}`);
+  }
 }
 
 function updateRoadTiles(ego) {
@@ -610,9 +674,52 @@ function updateTracks(frame, nextFrame, mix) {
   });
 }
 
-function updateLaneBand(frame) {
-  const lane = frame.lane;
-  const show = state.showLane && lane && lane.valid;
+const laneSmooth = { e: 0, psi: 0, kappa: 0, valid: false, lost: 0 };
+
+// The per-frame lane model is noisy at 20 Hz, and `e/psi/kappa` are read at a
+// point 7 m ahead, so drawing the raw sample makes the band shake and the far
+// end wag. Interpolate between frames, then low-pass with a short time
+// constant; `kappa` is smoothed hardest because the 28 m tail amplifies it.
+function laneTarget(frame, next, mix) {
+  const a = frame?.lane;
+  const b = next?.lane;
+  if (a?.valid && b?.valid) {
+    return {
+      e: a.e + (b.e - a.e) * mix,
+      psi: a.psi + (b.psi - a.psi) * mix,
+      kappa: a.kappa + (b.kappa - a.kappa) * mix,
+    };
+  }
+  if (a?.valid) return { e: a.e, psi: a.psi, kappa: a.kappa };
+  if (b?.valid) return { e: b.e, psi: b.psi, kappa: b.kappa };
+  return null;
+}
+
+function updateLaneBand(frame, next, mix, dt) {
+  const target = laneTarget(frame, next, mix);
+  if (target) {
+    if (!laneSmooth.valid) {
+      laneSmooth.e = target.e;
+      laneSmooth.psi = target.psi;
+      laneSmooth.kappa = target.kappa;
+      laneSmooth.valid = true;
+    } else {
+      const step = Math.max(dt, 1e-3);
+      laneSmooth.e += (target.e - laneSmooth.e) * (1 - Math.exp(-step / 0.10));
+      laneSmooth.psi += (target.psi - laneSmooth.psi)
+        * (1 - Math.exp(-step / 0.14));
+      laneSmooth.kappa += (target.kappa - laneSmooth.kappa)
+        * (1 - Math.exp(-step / 0.20));
+    }
+    laneSmooth.lost = 0;
+  } else {
+    laneSmooth.lost += Math.max(dt, 0);
+    // After a real dropout, snap to the new model on return instead of
+    // sweeping from a stale one across the screen.
+    if (laneSmooth.lost >= 0.3) laneSmooth.valid = false;
+  }
+  // Hold briefly through dropouts instead of blinking off every lost frame.
+  const show = state.showLane && laneSmooth.valid && laneSmooth.lost < 0.3;
   laneBand.visible = show;
   laneLeft.visible = show;
   laneRight.visible = show;
@@ -622,13 +729,13 @@ function updateLaneBand(frame) {
   const ref = meta.lane_reference_m ?? 7.0;
   const span = 28;
   const step = span / (LANE_N - 1);
-  const kappa = lane.kappa || 0;
+  const kappa = laneSmooth.kappa;
   // Integrate the lane as an arc: `e + tan(psi)*ds + 0.5*kappa*ds^2` is a
   // sideways polynomial in s, fine over the fit window but it swings off the
   // road if used to extrapolate 28 m into a 15 m bend.
   let x = ref;
-  let y = lane.e || 0;
-  let heading = lane.psi || 0;
+  let y = laneSmooth.e;
+  let heading = laneSmooth.psi;
   const left = [];
   const right = [];
   for (let i = 0; i < LANE_N; i += 1) {
@@ -707,7 +814,7 @@ function updateCamera(ego, dt) {
   camera.lookAt(camLook);
 }
 
-function renderFrame() {
+function renderFrame(dt) {
   const ego = egoAt(state.time);
   egoGroup.position.set(ego.x, ego.y, 0.02);
   egoGroup.rotation.set(0, 0, ego.yaw);
@@ -715,7 +822,8 @@ function renderFrame() {
   const mix = Math.min(1, Math.max(0, (state.time - ego.frame.t) / span));
   updateRadar(ego.frame);
   updateTracks(ego.frame, ego.next, mix);
-  updateLaneBand(ego.frame);
+  updateLaneBand(ego.frame, ego.next, mix, dt);
+  updateProps(ego, dt);
   updateTracedRange(ego);
   updateRoadTiles(ego);
   return ego;
@@ -728,7 +836,7 @@ function tick(now) {
     state.time += dt * state.speed;
     if (state.time > state.t1) state.time = state.t0;
   }
-  const ego = renderFrame();
+  const ego = renderFrame(dt);
   updateCamera(ego, dt);
   updateHud(ego.frame, ego, now);
   renderer.render(scene, camera);
@@ -804,13 +912,15 @@ async function pickLatestScene() {
 async function main() {
   try {
     if (!sceneUrl) sceneUrl = await pickLatestScene();
-    const response = await fetch(sceneUrl);
+    const response = await fetch(sceneUrl, { cache: 'no-store' });
     if (!response.ok) throw new Error(`${response.status} ${sceneUrl}`);
     const data = await response.json();
     if (!Array.isArray(data.frames) || data.frames.length < 2) {
       throw new Error('scene.json has too few frames');
     }
     state.data = data;
+    laneSmooth.valid = false;
+    laneSmooth.lost = 0;
     state.frames = data.frames;
     state.t0 = data.frames[0].t;
     state.t1 = data.frames[data.frames.length - 1].t;
@@ -825,7 +935,7 @@ async function main() {
       : 'map (track.json)';
     buildStatic(data);
     buildProps(data.static?.props || [], sceneUrl);
-    buildSensors(data.meta || {});
+    buildEgoModel(sceneUrl, data.meta || {});
     bindUi();
     const ego0 = data.frames[0].ego;
     camEye.set(ego0.x - Math.cos(ego0.yaw) * 10 - Math.sin(ego0.yaw) * 1.8,

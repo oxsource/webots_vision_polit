@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from tools.sr_scene_export import (  # noqa: E402
     ROAD_PROFILE, TracedRoad, _model_extent, _resample, export,
-    load_lane_reference, place_props, props_from_blocks, read_run_meta,
-    seen_block_ids, write_index,
+    load_lane_reference, place_props, props_clear_of_road, props_from_blocks,
+    read_run_meta, seen_block_ids, write_index,
 )
 
 
@@ -176,6 +176,9 @@ class SrSceneExportTests(unittest.TestCase):
             self.assertEqual(len(scene["static"]["shoulder_left"]),
                              len(scene["static"]["centerline"]))
             self.assertIn("camera_hfov_rad", scene["meta"]["sensors"])
+            # The viewer draws the ego with this kit model, not a box.
+            self.assertEqual(scene["meta"]["ego_model"], "veiculos/caminhao")
+            self.assertAlmostEqual(scene["meta"]["ego_length_m"], 4.6)
             frame = scene["frames"][0]
             self.assertEqual(frame["camera"], "frames/000001.jpg")
             self.assertTrue((out / "frames" / "000001.jpg").exists())
@@ -312,6 +315,22 @@ class SrSceneExportTests(unittest.TestCase):
         self.assertTrue(kerb)
         self.assertGreater(max(kerb), min(h for _, h, k in profile
                                            if k == "asphalt"))
+
+    def test_recognised_props_never_land_on_the_asphalt(self):
+        # Ground-truth block coords vs a perception road can disagree when the
+        # car drifts a lane on a curve; the road winning means the prop is
+        # dropped, but a lamp on the verge is kept.
+        seg = [[i * 0.5, 0.0, 0.0, 5.0, 0.0] for i in range(40)]
+        def lamp(y):
+            return {"kind": "lamp", "model": "mobiliario/poste_luz",
+                    "x": 5.0, "y": y, "z": 0.0, "yaw": 0.0, "scale": 1.0,
+                    "side": 0}
+        on_lane = lamp(2.0)      # in the oncoming lane
+        on_verge = lamp(6.5)     # beyond the pavement, on the grass
+        far = lamp(20.0)
+        kept, dropped = props_clear_of_road([on_lane, on_verge, far], [seg])
+        self.assertEqual([p["y"] for p in dropped], [2.0])
+        self.assertEqual({p["y"] for p in kept}, {6.5, 20.0})
 
     def test_props_are_deterministic(self):
         seg = [[i * 0.5, 0.0, 0.0, 5.0, 0.0] for i in range(200)]

@@ -71,6 +71,7 @@ def load_sensor_meta() -> dict:
     camera_fov = 1.2
     radar_range = 80.0
     radar_fov = 1.6  # VisionCar.proto Radar.horizontalFieldOfView
+    recognition_range = 80.0  # VisionCar.proto Camera Recognition.maxRange
     if CONFIG_PATH.exists():
         try:
             data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -80,7 +81,8 @@ def load_sensor_meta() -> dict:
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
     return {"camera_hfov_rad": camera_fov, "radar_hfov_rad": radar_fov,
-            "radar_range_m": radar_range}
+            "radar_range_m": radar_range,
+            "recognition_range_m": recognition_range}
 
 
 def read_trace(run_dir: Path) -> list[dict]:
@@ -828,6 +830,12 @@ def place_props(segments: list[list[list[float]]], seed: int = 7) -> list[dict]:
 BLOCK_MANIFEST = ROOT / "track" / "scenery_blocks.json"
 ASSET_ROOT = ROOT / "assets" / "kit-cidade-lowpoly" / "models"
 
+# The viewer draws the ego as this kit model instead of a box, scaled to the
+# length the simulator used. Copied into every run so the run stays self
+# contained.
+EGO_MODEL = "veiculos/caminhao"
+EGO_LENGTH_M = 4.6
+
 
 def _model_extent(model: str) -> tuple[float, float, float] | None:
     """Bounding box of a kit model in its own glTF axes (x, y=up, z)."""
@@ -920,6 +928,7 @@ def props_from_blocks(blocks: list[dict], seen: set[int]) -> list[dict]:
         props.append({
             "kind": str(block.get("kind", "block")),
             "model": model,
+            "id": index,
             "x": block.get("x"),
             "y": block.get("y"),
             "z": 0.0,
@@ -930,20 +939,86 @@ def props_from_blocks(blocks: list[dict], seen: set[int]) -> list[dict]:
     return props
 
 
+def _prop_footprint(prop: dict, samples: int = 5) -> list[tuple[float, float]]:
+    """World ground-plane samples covering a prop's base (metres)."""
+    x = float(prop.get("x") or 0.0)
+    y = float(prop.get("y") or 0.0)
+    extent = _model_extent(str(prop.get("model", "")))
+    scale = float(prop.get("scale", 1.0))
+    if extent:
+        width = extent[0] * scale
+        depth = extent[2] * scale
+    else:
+        width = depth = 1.0
+    if prop.get("kind") != "building":
+        # A lamp/tree is a thin post: its base is a point, not a box.
+        width = depth = min(max(width, depth), 0.6)
+    yaw = float(prop.get("yaw") or 0.0)
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    pts: list[tuple[float, float]] = []
+    for i in range(samples):
+        u = (i / (samples - 1) - 0.5) * width
+        for j in range(samples):
+            v = (j / (samples - 1) - 0.5) * depth
+            pts.append((x + u * ca - v * sa, y + u * sa + v * ca))
+    return pts
+
+
+def props_clear_of_road(props: list[dict],
+                        segments: list[list[list[float]]],
+                        margin: float = 0.35) -> tuple[list[dict], list[dict]]:
+    """Split props into (kept, dropped) so none is drawn on the road surface.
+
+    The road surface is swept ``ROAD_PROFILE`` along ``segments``; a prop whose
+    base falls on the carriageway would sit in the traffic lane. Props come
+    from ground-truth block coordinates while the road comes from perception,
+    so a lane-keeping error can shift the road under a correctly placed
+    building. The invariant wins: scenery is never painted onto the asphalt.
+    A lamp on the verge or pavement is where it belongs and is kept.
+    """
+    asphalt = [o for o, _z, k in ROAD_PROFILE if k in ("asphalt", "marking")]
+    lo, hi = min(asphalt) - margin, max(asphalt) + margin
+    centre = [(p[0], p[1], p[2]) for seg in segments for p in seg]
+    kept: list[dict] = []
+    dropped: list[dict] = []
+    if not centre:
+        return props, dropped
+    for prop in props:
+        on_road = False
+        for sx, sy in _prop_footprint(prop):
+            # Nearest centreline vertex; segments are ~0.5 m apart.
+            best = None
+            for c in centre:
+                d2 = (c[0] - sx) ** 2 + (c[1] - sy) ** 2
+                if best is None or d2 < best[0]:
+                    best = (d2, c)
+            _d2, c = best
+            along = ((sx - c[0]) * math.cos(c[2])
+                     + (sy - c[1]) * math.sin(c[2]))
+            if abs(along) > 0.8:
+                continue
+            offset = ((sx - c[0]) * -math.sin(c[2])
+                      + (sy - c[1]) * math.cos(c[2]))
+            if lo <= offset <= hi:
+                on_road = True
+                break
+        (dropped if on_road else kept).append(prop)
+    return kept, dropped
+
+
 def copy_prop_models(props: list[dict], out_dir: Path) -> int:
-    """Copy the glb files used by the props into the run directory.
+    """Copy the glb files used by the props (and the ego) into the run dir.
 
     assets/ sits outside viewer_three/, so a static server rooted there cannot
     reach it. Copying keeps every exported run self-contained (same idea as the
     JPEG frames), at ~40 KB per model.
     """
-    if not props:
-        return 0
     src_root = ROOT / "assets" / "kit-cidade-lowpoly" / "models"
     if not src_root.is_dir():
         return 0
     copied = 0
-    for model in sorted({p["model"] for p in props}):
+    models = {p["model"] for p in props} | {EGO_MODEL}
+    for model in sorted(models):
         src = src_root / f"{model}.glb"
         if not src.is_file():
             continue
@@ -1154,11 +1229,17 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
         props_source = "sensor" if props else "synthetic"
         if not props:
             props = place_props(segments)
+        # Ground-truth block positions and a perception-driven road can
+        # disagree (e.g. the car drifts a lane on a curve). Never let a prop
+        # land on the swept road: drop the ones that do.
+        props, props_dropped = props_clear_of_road(props, segments)
         static["props"] = props
+        static["props_dropped"] = len(props_dropped)
         static["blocks_seen"] = len(seen)
         static["blocks_total"] = len(blocks)
         static["road"] = {"profile": [[o, z, k] for o, z, k in ROAD_PROFILE]}
-        prop_models = copy_prop_models(props, out_dir)
+
+    prop_models = copy_prop_models(static.get("props", []) or [], out_dir)
 
     scene = {
         "version": 1,
@@ -1175,6 +1256,8 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             "truth_fed_back": False,
             "lane_width_m": lane_width,
             "lane_reference_m": lane_reference,
+            "ego_model": EGO_MODEL,
+            "ego_length_m": EGO_LENGTH_M,
             "sample_stride": stride,
             "frames": len(scene_frames),
             "sensors": load_sensor_meta(),

@@ -248,6 +248,8 @@ make sr-view   SR_RUN=server/artifacts/run_20261127-144402
 
 实测：36 项街景、15 个模型、17,020 三角形，15 个 draw call；被用到的 glb 拷进 `<run>/models/`（612 KB），每个 run 自包含。`assets/` 在 `viewer_three/` 之外，静态服务够不到，所以必须拷。
 
+**识别资产不得压在车道上**：识别布点用世界清单的真值坐标，路面用感知重建——两者可能对不上。典型情形：车在弯道失去车道（`lane_lost` 停车 0.35 s），重新捕获后横向偏差 ~1 m，整条下直道跑在**左车道**，重建路面因此平移 3.5 m，底直道两栋楼和两盏灯就落到了沥青上。导出器最后用 `props_clear_of_road()` 把**底面落在沥青带内**的 prop 丢掉（保留人行道/绿化带上的路灯），保证车道上只有车。这是安全阀，不是把真值布点搬走：根治要修弯道车道保持。
+
 **资产**：`tools/fetch_kit_assets.py` 固定上游 commit `d9de7e2`，落地 61 个 glb / 2.57 MB（含 `ruas` 12 个道路 tile）。kit 无交通锥、路牌只有 `placa_pare`/`placa_educativa` 两块，这两个缺口仍待决（见 `assets/kit-cidade-lowpoly/SOURCE.md`）。
 
 ## 6. 风险与待确认
