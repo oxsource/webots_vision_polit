@@ -55,6 +55,7 @@ class RunLogger:
         self._radar_ttc_min: float | None = None
         self._radar_leader_sources: dict[str, int] = {}
         self._overlay_dir: Path | None = None
+        self._surround_dir: Path | None = None
         self._frame_dir: Path | None = None
         self._saved_frames = 0
         self._frames = 0
@@ -86,6 +87,7 @@ class RunLogger:
             "track": info.get("track"),
             "vehicle": info.get("vehicle"),
             "camera": info.get("camera"),
+            "cameras": info.get("cameras"),
         }
         (self.run_dir / "run.json").write_text(
             json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -237,6 +239,15 @@ class RunLogger:
             self._overlay_dir.mkdir(exist_ok=True)
         self._enqueue_media(("overlay", self._overlay_dir / f"{seq:06d}.jpg", vis.copy()))
 
+    def save_surround(self, vis: np.ndarray | None, seq: int,
+                      every: int = 10) -> None:
+        if vis is None or seq % max(1, every) != 0:
+            return
+        if self._surround_dir is None:
+            self._surround_dir = self.run_dir / "surround"
+            self._surround_dir.mkdir(exist_ok=True)
+        self._enqueue_media(("surround", self._surround_dir / f"{seq:06d}.jpg", vis.copy()))
+
     def _enqueue_media(self, item: tuple) -> None:
         try:
             self._media_queue.put_nowait(item)
@@ -275,7 +286,7 @@ class RunLogger:
                         self._preview_warned = True
                 elif kind == "frame":
                     item[1].write_bytes(item[2])
-                elif kind == "overlay":
+                elif kind in ("overlay", "surround"):
                     cv2.imwrite(str(item[1]), item[2],
                                 [int(cv2.IMWRITE_JPEG_QUALITY), 88])
             except Exception as exc:

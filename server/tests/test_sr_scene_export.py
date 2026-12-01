@@ -193,6 +193,20 @@ class SrSceneExportTests(unittest.TestCase):
             self.assertEqual(frame["hud"]["mode"], "auto")
             self.assertAlmostEqual(frame["hud"]["ttc"], 6.0)
 
+    def test_export_copies_the_surround_bev(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self.write_run(root, [record()])
+            (run / "surround").mkdir()
+            (run / "surround" / "000001.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+            out = root / "out"
+            summary = export(run, out, road="map")
+            self.assertEqual(summary["surround_images"], 1)
+            self.assertTrue((out / "surround" / "000001.jpg").exists())
+            scene = json.loads((out / "scene.json").read_text(encoding="utf-8"))
+            self.assertEqual(scene["frames"][0]["surround"],
+                             "surround/000001.jpg")
+
     def test_stride_keeps_first_sample(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

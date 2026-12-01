@@ -32,7 +32,9 @@ class CameraModel:
     height: int = 480
     fov: float = 1.2
     pitch: float = 0.20
+    yaw: float = 0.0
     mount_x: float = 3.2
+    mount_y: float = 0.0
     mount_z: float = 1.30
 
     def __post_init__(self) -> None:
@@ -42,6 +44,8 @@ class CameraModel:
         self.cy = (self.height - 1) / 2.0
         self._cp = math.cos(self.pitch)
         self._sp = math.sin(self.pitch)
+        self._cy = math.cos(self.yaw)
+        self._sy = math.sin(self.yaw)
 
     @classmethod
     def from_config(cls, config: dict | None) -> "CameraModel":
@@ -51,24 +55,62 @@ class CameraModel:
             "height": int(config.get("height", 480)),
             "fov": float(config.get("fov", 1.2)),
             "pitch": float(config.get("pitch", 0.20)),
+            "yaw": float(config.get("yaw", 0.0)),
             "mount_x": float(config.get("mount_x", 3.2)),
+            "mount_y": float(config.get("mount_y", 0.0)),
             "mount_z": float(config.get("mount_z", 1.30)),
         }
         return cls(**fields)
 
+    def _rotate(self, px: float, py: float, pz: float):
+        """Vehicle-frame offset -> camera-frame coordinates (yaw then pitch)."""
+        cx0 = self._cy * px + self._sy * py
+        cy0 = -self._sy * px + self._cy * py
+        cz0 = pz
+        cam_x = self._cp * cx0 - self._sp * cz0
+        cam_y = cy0
+        cam_z = self._sp * cx0 + self._cp * cz0
+        return cam_x, cam_y, cam_z
+
+    def _unrotate(self, cam_x: float, cam_y: float, cam_z: float):
+        """Camera-frame coordinates -> vehicle-frame offset."""
+        cx0 = self._cp * cam_x + self._sp * cam_z
+        cy0 = cam_y
+        cz0 = -self._sp * cam_x + self._cp * cam_z
+        px = self._cy * cx0 - self._sy * cy0
+        py = self._sy * cx0 + self._cy * cy0
+        return px, py, cz0
+
     def project(self, x: float, y: float, z: float = 0.0) -> tuple[float, float]:
         """Project a point in vehicle-frame metres to image pixels."""
-        px = x - self.mount_x
-        py = y
-        pz = z - self.mount_z
-        cam_x = self._cp * px - self._sp * pz
-        cam_y = py
-        cam_z = self._sp * px + self._cp * pz
+        cam_x, cam_y, cam_z = self._rotate(
+            x - self.mount_x, y - self.mount_y, z - self.mount_z)
         if cam_x <= 1e-6:
             return (float("nan"), float("nan"))
         u = self.cx - self.fx * cam_y / cam_x
         v = self.cy - self.fy * cam_z / cam_x
         return (u, v)
+
+    def project_many(self, x, y, z: float = 0.0):
+        """Vectorised project(); returns u, v and a validity mask."""
+        x = np.asarray(x, dtype=np.float64)
+        y = np.asarray(y, dtype=np.float64)
+        px = x - self.mount_x
+        py = y - self.mount_y
+        pz = z - self.mount_z
+        cx0 = self._cy * px + self._sy * py
+        cy0 = -self._sy * px + self._cy * py
+        cz0 = pz
+        cam_x = self._cp * cx0 - self._sp * cz0
+        cam_y = cy0
+        cam_z = self._sp * cx0 + self._cp * cz0
+        valid = cam_x > 1e-6
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u = self.cx - self.fx * cam_y / cam_x
+            v = self.cy - self.fy * cam_z / cam_x
+        u = np.where(valid, u, np.nan)
+        v = np.where(valid, v, np.nan)
+        return u, v, valid
 
     def unproject(self, u: float, v: float,
                   z: float = 0.0) -> tuple[float, float]:
@@ -76,13 +118,11 @@ class CameraModel:
         cam_x = 1.0
         cam_y = (self.cx - u) / self.fx
         cam_z = (self.cy - v) / self.fy
-        px = self._cp * cam_x + self._sp * cam_z
-        py = cam_y
-        pz = -self._sp * cam_x + self._cp * cam_z
+        px, py, pz = self._unrotate(cam_x, cam_y, cam_z)
         if pz >= -1e-6:
             return (float("nan"), float("nan"))
         t = (z - self.mount_z) / pz
-        return (self.mount_x + t * px, t * py)
+        return (self.mount_x + t * px, self.mount_y + t * py)
 
 
 @dataclass
@@ -223,6 +263,14 @@ class LaneDetector:
         s_max: float = 9.5,
         reference_x: float = 7.0,
         search_half_width: float = 0.75,
+        # Only used when the primary window finds no ink: a wider search
+        # recovers a line whose prediction drifted at a bend, without letting
+        # normal frames slide onto the adjacent lane.
+        search_half_width_fallback: float = 1.5,
+        # The left/right marking labels are ambiguous inside a bend (the
+        # tracker can swap them), so lane assignment is only allowed on
+        # near-straight frames. A lane change is a straight-line manoeuvre.
+        lane_index_kappa_max: float = 0.03,
         value_min: int = 140,
         saturation_max: int = 85,
         yellow_hue: tuple[int, int] = (12, 45),
@@ -256,6 +304,8 @@ class LaneDetector:
         self.s_max = s_max
         self.reference_x = reference_x
         self.search_half_width = search_half_width
+        self.search_half_width_fallback = float(search_half_width_fallback)
+        self.lane_index_kappa_max = float(lane_index_kappa_max)
         self.value_min = value_min
         self.saturation_max = saturation_max
         self.yellow_hue = yellow_hue
@@ -486,6 +536,14 @@ class LaneDetector:
         self._last_boot_score = float(best_score)
         return best
 
+    def _columns_in(self, columns: np.ndarray, pred: float,
+                    half: float) -> np.ndarray:
+        c0 = int(round(self.bev.col_of(pred - half)))
+        c1 = int(round(self.bev.col_of(pred + half)))
+        lo, hi = min(c0, c1), max(c0, c1)
+        lo, hi = max(0, lo), min(self.bev.cols - 1, hi)
+        return columns[(columns >= lo) & (columns <= hi)]
+
     def _track(self, mask: np.ndarray, prior: np.ndarray | None = None,
                yellow: np.ndarray | None = None):
         step = 2
@@ -528,14 +586,13 @@ class LaneDetector:
                 pred, slope = track[side]
                 if idx > 0:
                     pred = pred + slope * ds
+                group = np.empty(0, dtype=int)
                 if columns.size:
-                    c0 = int(round(self.bev.col_of(pred - half)))
-                    c1 = int(round(self.bev.col_of(pred + half)))
-                    lo, hi = min(c0, c1), max(c0, c1)
-                    lo, hi = max(0, lo), min(mask.shape[1] - 1, hi)
-                    group = columns[(columns >= lo) & (columns <= hi)]
-                else:
-                    group = np.empty(0, dtype=int)
+                    group = self._columns_in(columns, pred, half)
+                    if (not group.size
+                            and self.search_half_width_fallback > half):
+                        group = self._columns_in(
+                            columns, pred, self.search_half_width_fallback)
                 if group.size:
                     y = self.bev.y_of(float(np.median(group)))
                     if idx > 0:
@@ -771,7 +828,8 @@ class LaneDetector:
             left_cover, self._mark_hist["left"])
         right_style, right_color, right_cover_v = self._mark_kind(
             right_cover, self._mark_hist["right"])
-        self._update_lane_index(left_color, right_color)
+        if abs(kappa) <= self.lane_index_kappa_max:
+            self._update_lane_index(left_color, right_color)
 
         obs = LaneObservation(
             valid=True,

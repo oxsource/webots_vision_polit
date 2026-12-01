@@ -17,6 +17,7 @@ const state = {
   showLane: true,
   roadLimited: true,
   pipSrc: null,
+  bevSrc: null,
   hudAt: 0,
 };
 
@@ -31,6 +32,7 @@ const hud = {
   gap: el('hud-gap'),
   ttc: el('hud-ttc'),
   pip: el('pip'),
+  bev: el('bev'),
   play: el('btn-play'),
   viewChase: el('btn-chase'),
   viewBird: el('btn-bird'),
@@ -62,6 +64,10 @@ const free = {
   target: new THREE.Vector3(), radius: 30, theta: 0, phi: 1.1,
   drag: null, x: 0, y: 0,
 };
+const overview = {
+  eye: new THREE.Vector3(), look: new THREE.Vector3(), ready: false,
+};
+let fullReturnView = 'chase';
 
 const hemi = new THREE.HemisphereLight(0xdfeaff, 0x222833, 1.7);
 scene.add(hemi);
@@ -218,10 +224,11 @@ function buildRibbon(left, right, color, yOffset = 0) {
 }
 
 const ROAD_AHEAD_M = 80;
-const ROAD_BEHIND_M = 28;
+const ROAD_BEHIND_M = 40;
 const FADE_AHEAD = [55, 75];
 const FADE_BEHIND = [12, 24];
 const tracedRoads = [];
+const surfaceSegs = [];
 
 const smoothstep = (edge0, edge1, x) => {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
@@ -361,9 +368,10 @@ function updateProps(ego, dt) {
   const step = Math.max(dt, 1e-3);
   const ramp = 1 - Math.exp(-step / 0.15);
   const dirty = new Set();
+  const full = !state.roadLimited;
   for (const inst of propInstances) {
     let want = 1;
-    if (inst.id != null) {
+    if (inst.id != null && !full) {
       _propDir.set(inst.x - ego.x, inst.y - ego.y);
       const d = _propDir.length();
       if (d > range) {
@@ -431,7 +439,7 @@ function updateRoadTiles(ego) {
     let dirty = false;
     group.items.forEach((prop, i) => {
       const d = Math.hypot(prop.x - ego.x, prop.y - ego.y);
-      const show = d <= ROAD_TILE_RANGE;
+      const show = !state.roadLimited || d <= ROAD_TILE_RANGE;
       if (group.shown[i] === show) return;
       group.shown[i] = show;
       group.mesh.setMatrixAt(i, show ? group.base[i] : HIDDEN_MATRIX);
@@ -453,17 +461,36 @@ function buildRoadSurface(road, traced) {
   const profile = road?.profile;
   const segs = traced?.segments;
   if (!Array.isArray(profile) || profile.length < 2 || !segs?.length) return;
-  const bands = new Map();   // material kind -> positions[]
-  const push = (kind, arr, ...pts) => {
-    if (!bands.has(kind)) bands.set(kind, []);
-    bands.get(kind).push(...arr.flatMap((p) => p));
+  const materials = new Map();
+  const matFor = (kind) => {
+    if (!materials.has(kind)) {
+      const paint = kind === 'marking';
+      materials.set(kind, new THREE.MeshStandardMaterial({
+        color: ROAD_STYLE[kind] ?? 0x555555, roughness: 1.0, metalness: 0.0,
+        side: THREE.DoubleSide, polygonOffset: true,
+        polygonOffsetFactor: paint ? -3 : 1,
+        polygonOffsetUnits: paint ? -3 : 1,
+      }));
+    }
+    return materials.get(kind);
   };
   for (const raw of segs) {
     if (raw.length < 2) continue;
-    let seg = raw;
     const gap = Math.hypot(raw[0][0] - raw[raw.length - 1][0],
       raw[0][1] - raw[raw.length - 1][1]);
-    if (gap <= 2.5 && raw.length > 20) seg = raw.concat(raw.slice(0, 1));
+    const closed = gap <= 5.0 && raw.length > 20;
+    // Wrap the segment forward over the seam so a window around the ego can
+    // cross the loop start without the road vanishing; the duplicated tail is
+    // excluded from the full-path draw.
+    const extra = closed
+      ? Math.min(raw.length - 2, Math.ceil(ROAD_AHEAD_M / 0.5)) : 0;
+    const seg = closed ? raw.concat(raw.slice(0, extra)) : raw;
+    const fullSamples = closed ? raw.length : seg.length - 1;
+    const sArr = [0];
+    for (let i = 1; i < seg.length; i += 1) {
+      sArr.push(sArr[i - 1] + Math.hypot(seg[i][0] - seg[i - 1][0],
+        seg[i][1] - seg[i - 1][1]));
+    }
     // World position of one profile point at lane sample i.
     const at = (i, off, h) => {
       const [x, y, heading] = seg[i];
@@ -471,32 +498,73 @@ function buildRoadSurface(road, traced) {
       const ny = Math.cos(heading);
       return [x + nx * off, y + ny * off, h];
     };
+    const kinds = new Map();
     for (let i = 0; i < seg.length - 1; i += 1) {
       for (let k = 0; k < profile.length - 1; k += 1) {
         const [o0, h0, kind] = profile[k];
         const [o1, h1] = profile[k + 1];
+        let band = kinds.get(kind);
+        if (!band) {
+          band = { positions: [], starts: [] };
+          kinds.set(kind, band);
+        }
+        if (band.starts.length === i) band.starts.push(band.positions.length);
         const a = at(i, o0, h0);
         const b = at(i, o1, h1);
         const c = at(i + 1, o1, h1);
         const d = at(i + 1, o0, h0);
-        push(kind, [a, b, c, a, c, d]);
+        band.positions.push(...a, ...b, ...c, ...a, ...c, ...d);
       }
     }
+    const entry = { seg, sArr, meshes: [] };
+    for (const [kind, band] of kinds) {
+      band.starts.push(band.positions.length);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position',
+        new THREE.Float32BufferAttribute(band.positions, 3));
+      const mesh = new THREE.Mesh(geo, matFor(kind));
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      entry.meshes.push({ mesh, starts: band.starts,
+        fullEnd: band.starts[fullSamples] });
+    }
+    surfaceSegs.push(entry);
   }
-  for (const [kind, positions] of bands) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    // The painted line sits on the asphalt; bias it toward the camera so it
-    // never z-fights the carriageway into a wavy edge.
-    const paint = kind === 'marking';
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-      color: ROAD_STYLE[kind] ?? 0x555555, roughness: 1.0, metalness: 0.0,
-      side: THREE.DoubleSide, polygonOffset: true,
-      polygonOffsetFactor: paint ? -3 : 1,
-      polygonOffsetUnits: paint ? -3 : 1,
-    }));
-    mesh.frustumCulled = false;
-    scene.add(mesh);
+}
+
+function updateRoadSurface(ego) {
+  if (!surfaceSegs.length) return;
+  for (const entry of surfaceSegs) {
+    if (!state.roadLimited) {
+      for (const m of entry.meshes) {
+        m.mesh.geometry.setDrawRange(0, m.fullEnd / 3);
+      }
+      continue;
+    }
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < entry.seg.length; i += 1) {
+      const d = (entry.seg[i][0] - ego.x) ** 2
+        + (entry.seg[i][1] - ego.y) ** 2;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    // Pieces across a short hole are part of the same road and stay visible;
+    // a fragment on the far side of the loop is not.
+    if (bestD > (ROAD_AHEAD_M + 20) ** 2) {
+      for (const m of entry.meshes) m.mesh.geometry.setDrawRange(0, 0);
+      continue;
+    }
+    const s0 = entry.sArr[best];
+    let i0 = best;
+    let i1 = best;
+    while (i0 > 0 && entry.sArr[i0] > s0 - ROAD_BEHIND_M) i0 -= 1;
+    while (i1 < entry.seg.length - 2
+      && entry.sArr[i1] < s0 + ROAD_AHEAD_M) i1 += 1;
+    for (const m of entry.meshes) {
+      const start = m.starts[i0];
+      const end = m.starts[i1];
+      m.mesh.geometry.setDrawRange(start / 3, Math.max(0, (end - start) / 3));
+    }
   }
 }
 
@@ -518,11 +586,14 @@ function buildTracedRoad(traced, laneWidth) {
     let seg = raw;
     const gap = Math.hypot(raw[0][0] - raw[raw.length - 1][0],
       raw[0][1] - raw[raw.length - 1][1]);
-    if (gap <= 2.5 && raw.length > 20) {
+    const closed = gap <= 5.0 && raw.length > 20;
+    if (closed) {
       const extra = Math.min(raw.length - 2,
         Math.ceil(ROAD_AHEAD_M / 0.5));
       seg = raw.concat(raw.slice(0, extra));
     }
+    const fullVerts = closed ? raw.length * 6 : (raw.length - 1) * 6;
+    const fullEdgeVerts = closed ? raw.length * 2 : (raw.length - 1) * 2;
     const positions = [];
     const colors = [];
     const edgeL = [];
@@ -572,7 +643,8 @@ function buildTracedRoad(traced, laneWidth) {
     const eL = new THREE.LineSegments(edgeGeo(edgeL), mat);
     const eR = new THREE.LineSegments(edgeGeo(edgeR), mat);
     scene.add(eL, eR);
-    tracedRoads.push({ mesh, edges: [eL, eR], sArr, seg, fullAlpha: true });
+    tracedRoads.push({ mesh, edges: [eL, eR], sArr, seg, fullAlpha: true,
+      fullVerts, fullEdgeVerts });
   }
 }
 
@@ -586,8 +658,10 @@ function updateTracedRange(ego) {
     for (const edge of road.edges) edge.visible = state.showLane;
     if (!state.showLane) continue;
     if (!state.roadLimited) {
-      road.mesh.geometry.setDrawRange(0, Infinity);
-      for (const edge of road.edges) edge.geometry.setDrawRange(0, Infinity);
+      road.mesh.geometry.setDrawRange(0, road.fullVerts);
+      for (const edge of road.edges) {
+        edge.geometry.setDrawRange(0, road.fullEdgeVerts);
+      }
       if (!road.fullAlpha) {
         setAllAlpha(road, 1);
         road.fullAlpha = true;
@@ -603,6 +677,11 @@ function updateTracedRange(ego) {
       if (d < bestD) { bestD = d; best = i; }
     }
     const s0 = sArr[best];
+    if (bestD > (ROAD_AHEAD_M + 20) ** 2) {
+      road.mesh.geometry.setDrawRange(0, 0);
+      for (const edge of road.edges) edge.geometry.setDrawRange(0, 0);
+      continue;
+    }
     let i0 = best;
     let i1 = best;
     while (i0 > 0 && sArr[i0] > s0 - ROAD_BEHIND_M) i0 -= 1;
@@ -794,6 +873,14 @@ function updateHud(frame, ego, now) {
   } else if (!frame.camera) {
     hud.pip.classList.add('hidden');
   }
+  const bev = frame.surround || frame.bev;
+  if (bev && bev !== state.bevSrc) {
+    state.bevSrc = bev;
+    hud.bev.src = new URL(bev, new URL(sceneUrl, location.href)).href;
+    hud.bev.classList.remove('hidden');
+  } else if (!bev) {
+    hud.bev.classList.add('hidden');
+  }
   const total = Math.max(1e-6, state.t1 - state.t0);
   hud.progress.style.width = `${((state.time - state.t0) / total) * 100}%`;
 }
@@ -809,9 +896,93 @@ function enterFree() {
   }
 }
 
+function fitOverview() {
+  const pts = [];
+  for (const seg of state.data?.static?.traced?.segments || []) {
+    for (const p of seg) pts.push(p);
+  }
+  if (!pts.length) {
+    for (const p of state.data?.static?.path || []) pts.push(p);
+  }
+  if (!pts.length) return false;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p[0]);
+    maxX = Math.max(maxX, p[0]);
+    minY = Math.min(minY, p[1]);
+    maxY = Math.max(maxY, p[1]);
+  }
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  let radius = 0;
+  for (const p of pts) {
+    radius = Math.max(radius, Math.hypot(p[0] - cx, p[1] - cy));
+  }
+  radius = Math.max(radius, 8);
+  const vFov = (camera.fov * Math.PI) / 180;
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+  const dist = radius / Math.sin(Math.min(vFov, hFov) / 2) * 1.12;
+  const el = 0.92;
+  const az = -2.18;
+  camera.far = Math.max(900, dist * 2.2);
+  camera.updateProjectionMatrix();
+  overview.look.set(cx, cy, 0);
+  overview.eye.set(
+    cx + dist * Math.cos(el) * Math.cos(az),
+    cy + dist * Math.cos(el) * Math.sin(az),
+    dist * Math.sin(el),
+  );
+  overview.ready = true;
+  return true;
+}
+
+function updateFog(ego) {
+  const fog = scene.fog;
+  if (!state.roadLimited) {
+    fog.near = 1e6;
+    fog.far = 2e6;
+    return;
+  }
+  const camDist = Math.hypot(
+    camera.position.x - ego.x,
+    camera.position.y - ego.y,
+    camera.position.z,
+  );
+  if (state.view === 'bird') {
+    // The top-down frustum only sees ~30 m around the ego, so the cut is
+    // already outside the frame; keep the visible strip clear.
+    fog.near = Math.max(30, camDist - 10);
+    fog.far = camDist + 120;
+  } else {
+    fog.near = Math.max(25, camDist + 20);
+    fog.far = Math.max(fog.near + 30, camDist + 78);
+  }
+}
+
+function chasePose(ego, eye, look) {
+  const back = 10.0;
+  const side = 1.8;
+  eye.set(ego.x - Math.cos(ego.yaw) * back - Math.sin(ego.yaw) * side,
+    ego.y - Math.sin(ego.yaw) * back + Math.cos(ego.yaw) * side, 5.4);
+  look.set(ego.x + Math.cos(ego.yaw) * 7.0,
+    ego.y + Math.sin(ego.yaw) * 7.0, 0.9);
+}
+
 function updateCamera(ego, dt) {
   const eye = new THREE.Vector3();
   const look = new THREE.Vector3();
+  if (state.view === 'overview' && overview.ready) {
+    camera.up.set(0, 0, 1);
+    const k = 1 - Math.exp(-4 * dt);
+    camEye.lerp(overview.eye, k);
+    camLook.lerp(overview.look, k);
+    camera.position.copy(camEye);
+    camera.lookAt(camLook);
+    return;
+  }
   if (state.view === 'free') {
     camera.up.set(0, 0, 1);
     const s = Math.sin(free.phi);
@@ -830,12 +1001,7 @@ function updateCamera(ego, dt) {
     look.set(ego.x, ego.y, 0);
     camera.up.set(0, 1, 0);
   } else {
-    const back = 10.0;
-    const side = 1.8;
-    eye.set(ego.x - Math.cos(ego.yaw) * back - Math.sin(ego.yaw) * side,
-      ego.y - Math.sin(ego.yaw) * back + Math.cos(ego.yaw) * side, 5.4);
-    look.set(ego.x + Math.cos(ego.yaw) * 7.0,
-      ego.y + Math.sin(ego.yaw) * 7.0, 0.9);
+    chasePose(ego, eye, look);
     camera.up.set(0, 0, 1);
   }
   const k = 1 - Math.exp(-(state.view === 'bird' ? 9 : 5) * dt);
@@ -857,6 +1023,7 @@ function renderFrame(dt) {
   updateProps(ego, dt);
   updateTracedRange(ego);
   updateRoadTiles(ego);
+  updateRoadSurface(ego);
   return ego;
 }
 
@@ -869,19 +1036,56 @@ function tick(now) {
   }
   const ego = renderFrame(dt);
   updateCamera(ego, dt);
+  updateFog(ego);
   updateHud(ego.frame, ego, now);
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
 
+function syncRangeButton() {
+  hud.rangeBtn.textContent = state.roadLimited ? '全路径' : '返回局部';
+  hud.rangeBtn.classList.toggle('active', !state.roadLimited);
+}
+
 function setView(view) {
+  const wasOverview = state.view === 'overview';
   if (view === 'free' && state.view !== 'free') enterFree();
   if (view !== 'free') free.drag = null;
+  if (view === 'overview') {
+    fitOverview();
+    state.roadLimited = false;
+  } else {
+    state.roadLimited = true;
+    camera.far = 900;
+    camera.updateProjectionMatrix();
+  }
   state.view = view;
+  if (wasOverview && view !== 'overview') {
+    const ego = egoAt(state.time);
+    if (view === 'bird') {
+      camEye.set(ego.x, ego.y, 55);
+      camLook.set(ego.x, ego.y, 0);
+    } else {
+      chasePose(ego, camEye, camLook);
+      if (view === 'free') enterFree();
+    }
+  }
   hud.viewChase.classList.toggle('active', view === 'chase');
   hud.viewBird.classList.toggle('active', view === 'bird');
   hud.viewFree.classList.toggle('active', view === 'free');
   renderer.domElement.style.cursor = view === 'free' ? 'grab' : '';
+  syncRangeButton();
+}
+
+function toggleFullPath() {
+  if (state.roadLimited) {
+    if (['chase', 'bird', 'free'].includes(state.view)) {
+      fullReturnView = state.view;
+    }
+    setView('overview');
+  } else {
+    setView(fullReturnView || 'chase');
+  }
 }
 
 function setPlaying(playing) {
@@ -899,6 +1103,7 @@ function bindUi() {
   hud.viewChase.onclick = () => setView('chase');
   hud.viewBird.onclick = () => setView('bird');
   hud.viewFree.onclick = () => setView('free');
+  syncRangeButton();
   hud.play.onclick = () => setPlaying(!state.playing);
   hud.speedBtn.onclick = () => {
     state.speed = state.speed === 1 ? 2 : 1;
@@ -908,11 +1113,7 @@ function bindUi() {
     state.showLane = !state.showLane;
     hud.laneBtn.classList.toggle('active', state.showLane);
   };
-  hud.rangeBtn.onclick = () => {
-    state.roadLimited = !state.roadLimited;
-    hud.rangeBtn.classList.toggle('active', state.roadLimited);
-    hud.rangeBtn.textContent = state.roadLimited ? '局部路面' : '全程路面';
-  };
+  hud.rangeBtn.onclick = toggleFullPath;
   window.addEventListener('keydown', (event) => {
     if (event.code === 'Space') { event.preventDefault(); setPlaying(!state.playing); }
     if (event.key === '1') setView('chase');
@@ -973,6 +1174,7 @@ function bindUi() {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    if (state.view === 'overview') fitOverview();
   });
 }
 
@@ -1021,10 +1223,7 @@ async function main() {
     buildEgoModel(sceneUrl, data.meta || {});
     bindUi();
     const ego0 = data.frames[0].ego;
-    camEye.set(ego0.x - Math.cos(ego0.yaw) * 10 - Math.sin(ego0.yaw) * 1.8,
-      ego0.y - Math.sin(ego0.yaw) * 10 + Math.cos(ego0.yaw) * 1.8, 5.4);
-    camLook.set(ego0.x + Math.cos(ego0.yaw) * 7,
-      ego0.y + Math.sin(ego0.yaw) * 7, 0.9);
+    chasePose(ego0, camEye, camLook);
     window.__sr = { state, scene, camera, renderer, egoGroup, trackPool, free };
     requestAnimationFrame(tick);
   } catch (error) {

@@ -92,6 +92,10 @@ class Pipeline:
             "s_max": float(lane_cfg.get("s_max", 9.5)),
             "reference_x": float(lane_cfg.get("reference_x", 7.0)),
             "search_half_width": float(lane_cfg.get("search_half_width", 0.75)),
+            "search_half_width_fallback": float(
+                lane_cfg.get("search_half_width_fallback", 1.5)),
+            "lane_index_kappa_max": float(
+                lane_cfg.get("lane_index_kappa_max", 0.03)),
             "value_min": int(lane_cfg.get("value_min", 140)),
             "saturation_max": int(lane_cfg.get("saturation_max", 85)),
             "smoothing": float(lane_cfg.get("smoothing", 0.55)),

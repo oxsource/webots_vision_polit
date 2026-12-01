@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import random
@@ -128,6 +129,34 @@ def frame_files(run_dir: Path) -> dict[int, Path]:
         except ValueError:
             continue
     return frames
+
+
+def overlay_files(run_dir: Path) -> dict[int, Path]:
+    """Per-frame lane BEV overlays, keyed by the sequence they were drawn for."""
+    overlays: dict[int, Path] = {}
+    overlay_dir = run_dir / "overlays"
+    if not overlay_dir.exists():
+        return overlays
+    for path in overlay_dir.glob("*.jpg"):
+        try:
+            overlays[int(path.stem)] = path
+        except ValueError:
+            continue
+    return overlays
+
+
+def surround_files(run_dir: Path) -> dict[int, Path]:
+    """Per-frame four-camera ground BEV images, keyed by sequence."""
+    surrounds: dict[int, Path] = {}
+    surround_dir = run_dir / "surround"
+    if not surround_dir.exists():
+        return surrounds
+    for path in surround_dir.glob("*.jpg"):
+        try:
+            surrounds[int(path.stem)] = path
+        except ValueError:
+            continue
+    return surrounds
 
 
 class Centerline:
@@ -509,7 +538,17 @@ class TracedRoad:
         centre, so the ego is in the right lane; yellow on its right means the
         ego is in the left lane. One misclassified frame must not flip the
         assignment, so the change needs three consecutive frames.
+
+        Newer traces carry the perception's own anchored lane index; prefer
+        it, because it already has the continuous-e gate that keeps a bend
+        from being mistaken for a lane change. Older traces fall back to the
+        marking colours below.
         """
+        if "lane_index" in lane:
+            self._lane_index = int(lane["lane_index"])
+            self._lane_votes = 0
+            self._lane_candidate = self._lane_index
+            return self._lane_index
         markings = lane.get("markings") or {}
         left = markings.get("left") or []
         right = markings.get("right") or []
@@ -593,6 +632,7 @@ class TracedRoad:
         return out
 
     def segments(self, path: list[list[float]], max_gap: float = 2.5,
+                 seam_gap: float = 5.0,
                  window_m: float = 20.0) -> list[list[list[float]]]:
         """Ordered, resampled centreline split wherever the road has a hole.
 
@@ -636,7 +676,7 @@ class TracedRoad:
         # seam in a road that perception actually covered completely.
         if len(out) >= 2:
             head, tail = out[0][0], out[-1][-1]
-            if math.hypot(head[0] - tail[0], head[1] - tail[1]) <= max_gap:
+            if math.hypot(head[0] - tail[0], head[1] - tail[1]) <= seam_gap:
                 out[-1].extend(out[0])
                 out.pop(0)
         return [self._fit(seg, window_m) for seg in out if len(seg) >= 3]
@@ -668,7 +708,7 @@ class TracedRoad:
             cum.append(cum[-1] + math.hypot(seg[i][0] - seg[i - 1][0],
                                             seg[i][1] - seg[i - 1][1]))
         closed = math.hypot(seg[0][0] - seg[-1][0],
-                            seg[0][1] - seg[-1][1]) <= 2.5
+                            seg[0][1] - seg[-1][1]) <= 5.0
         half_span = window_m / 2.0
         pad = 0
         pts = seg
@@ -1249,6 +1289,10 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
         raise SystemExit(f"no usable trace records in {run_dir}")
     run_meta = read_run_meta(run_dir)
     frames = frame_files(run_dir)
+    overlays = overlay_files(run_dir)
+    overlay_keys = sorted(overlays)
+    surrounds = surround_files(run_dir)
+    surround_keys = sorted(surrounds)
     fusion = RadarFusion(load_radar_config())
     lane_width = load_lane_width()
     lane_reference = load_lane_reference()
@@ -1268,10 +1312,16 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
     out_dir.mkdir(parents=True, exist_ok=True)
     out_frames = out_dir / "frames"
     out_frames.mkdir(parents=True, exist_ok=True)
+    out_bev = out_dir / "bev"
+    out_bev.mkdir(parents=True, exist_ok=True)
+    out_surround = out_dir / "surround"
+    out_surround.mkdir(parents=True, exist_ok=True)
 
     scene_frames: list[dict] = []
     path: list[list[float]] = []
     copied: set[int] = set()
+    copied_bev: set[int] = set()
+    copied_surround: set[int] = set()
     radar_points = 0
     for index, record in enumerate(records):
         if stride > 1 and index % stride != 0:
@@ -1292,6 +1342,8 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             # Which lane the observer was in, read from the yellow centre line.
             "markings": (debug.get("lane") or {}).get("markings"),
         }
+        if "lane_index" in ego_lane:
+            lane["lane_index"] = int(ego_lane["lane_index"])
         path.append([round(ex, 3), round(ey, 3), 0.03])
         if traced is not None:
             traced.add(ex, ey, yaw, lane)
@@ -1356,6 +1408,28 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
                 shutil.copy2(frames[seq], out_frames / name)
                 copied.add(seq)
 
+        bev = None
+        if overlay_keys:
+            k = bisect.bisect_right(overlay_keys, seq) - 1
+            if k >= 0:
+                oseq = overlay_keys[k]
+                name = f"{oseq:06d}.jpg"
+                bev = f"bev/{name}"
+                if oseq not in copied_bev:
+                    shutil.copy2(overlays[oseq], out_bev / name)
+                    copied_bev.add(oseq)
+
+        surround = None
+        if surround_keys:
+            k = bisect.bisect_right(surround_keys, seq) - 1
+            if k >= 0:
+                oseq = surround_keys[k]
+                name = f"{oseq:06d}.jpg"
+                surround = f"surround/{name}"
+                if oseq not in copied_surround:
+                    shutil.copy2(surrounds[oseq], out_surround / name)
+                    copied_surround.add(oseq)
+
         following = debug.get("following") or {}
         radar_debug = debug.get("radar") or {}
         control = record.get("control") or {}
@@ -1376,6 +1450,8 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
                 "v": round(float(record.get("client_v", 0.0)), 3),
             },
             "camera": camera,
+            "bev": bev,
+            "surround": surround,
             "lane": lane,
             "radar": radar,
             "objects": objects,
@@ -1456,6 +1532,8 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
         "scene": str(scene_path),
         "frames": len(scene_frames),
         "images": len(copied),
+        "bev_images": len(copied_bev),
+        "surround_images": len(copied_surround),
         "radar_points": radar_points,
         "road_source": road,
         "road_cells": len(static.get("traced", {}).get("cells", []))

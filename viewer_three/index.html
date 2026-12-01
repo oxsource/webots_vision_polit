@@ -30,15 +30,19 @@
     #bottom-left .k { color: #7d9ab3; }
     #bottom-left .v { color: #eaf4ff; }
     #pip-wrap { right: 16px; bottom: 16px; padding: 6px; }
-    #pip { display: block; width: min(320px, 34vw); height: auto;
-      aspect-ratio: 4 / 3; object-fit: contain;
+    #pip-wrap img { display: block; width: min(300px, 32vw); height: auto;
       border-radius: 4px; background: #06090c; }
-    #pip.hidden { display: none; }
+    #pip { aspect-ratio: 4 / 3; object-fit: contain; }
+    #bev { width: min(240px, 26vw); }
+    .pip-label { font-size: 10px; color: #7d9ab3; margin: 4px 0 2px; }
+    #pip.hidden, #bev.hidden { display: none; }
     #legend { left: 16px; bottom: 160px; font-size: 11px; color: #9db8cf; }
     @media (max-width: 900px) {
       #legend { display: none; }
       #top-left { max-width: 62vw; }
       .panel { font-size: 11px; padding: 8px 10px; }
+      #pip-wrap img { width: min(220px, 40vw); }
+      #bev { width: min(180px, 32vw); }
     }
     .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
       margin-right: 4px; }
@@ -68,7 +72,7 @@
     <button id="btn-play">暂停</button>
     <button id="btn-speed">1×</button>
     <button id="btn-lane" class="active">车道带</button>
-    <button id="btn-range" class="active">局部路面</button>
+    <button id="btn-range" title="关闭局部裁切，展示完整重建路径">全路径</button>
   </div>
   <div id="legend" class="panel">
     <span class="dot" style="background:#5ad1ff"></span>车
@@ -90,10 +94,13 @@
     <div class="row"><span class="k">ttc</span><span class="v" id="hud-ttc">—</span></div>
   </div>
   <div id="pip-wrap" class="panel">
+    <div class="pip-label">BEV 环视</div>
+    <img id="bev" class="hidden" alt="Surround BEV" />
+    <div class="pip-label">相机</div>
     <img id="pip" class="hidden" alt="camera" />
   </div>
   <div id="progress"><div id="progress-bar"></div></div>
   <div id="error" class="panel hidden"></div>
-  <script type="module" src="./js/main.js?v=12"></script>
+  <script type="module" src="./js/main.js?v=14"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 """Webots thin client for the vision autopilot link.
 
 Responsibilities:
-  * sample the 640x480 camera at 20 Hz and encode JPEG
+  * sample the four cameras at 20 Hz and encode JPEGs
   * send frames + chassis state to the server over TCP
   * apply returned (steer, speed, brake) through vehicle.Driver
   * clamp/rate-limit commands and fail safe when the link is lost
@@ -54,6 +54,19 @@ DEFAULTS = {
         "inertial_unit": "inertial unit",
         "gyro": "gyro",
     },
+    # Four cameras share one rig: a long-range front camera for the lane
+    # detector, plus wide, short-range side/rear cameras for the ground BEV.
+    # `mount` is in the vehicle frame with z measured from the road surface.
+    "cameras": [
+        {"name": "front", "device": "camera", "mount": [3.2, 0.0, 1.3],
+         "yaw": 0.0, "pitch": 0.20},
+        {"name": "left", "device": "camera_left", "mount": [1.35, 0.9, 1.3],
+         "yaw": 1.5708, "pitch": 0.70},
+        {"name": "right", "device": "camera_right", "mount": [1.35, -0.9, 1.3],
+         "yaw": -1.5708, "pitch": 0.70},
+        {"name": "rear", "device": "camera_rear", "mount": [-0.45, 0.0, 1.3],
+         "yaw": 3.14159, "pitch": 0.60},
+    ],
     "track": "stadium_v1",
 }
 
@@ -182,6 +195,19 @@ def enable_optional(driver: Driver, name: str, period_ms: int):
     return device
 
 
+def encode_camera(spec: dict, quality: int) -> bytes | None:
+    """Grab one Webots frame and return a JPEG, or None on a bad image."""
+    width, height = spec["w"], spec["h"]
+    raw = spec["device"].getImage()
+    if raw is None or len(raw) != width * height * 4:
+        return None
+    bgra = np.frombuffer(raw, np.uint8).reshape(height, width, 4)
+    ok, jpg = cv2.imencode(
+        ".jpg", bgra[..., :3],
+        [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    return jpg.tobytes() if ok else None
+
+
 def main() -> None:
     config = merged_config()
     control_cfg = config["control"]
@@ -201,14 +227,43 @@ def main() -> None:
     steps_per_control = max(1, int(round(period_ms / timestep_ms)))
     dt = steps_per_control * timestep_ms / 1000.0
 
-    camera = driver.getDevice(config["devices"]["camera"])
-    if camera is None:
-        raise RuntimeError(f"camera device not found: {config['devices']['camera']}")
-    camera.enable(period_ms)
-    width, height = camera.getWidth(), camera.getHeight()
+    camera_specs: list[dict] = []
+    for item in config.get("cameras") or []:
+        name = str(item.get("name", "camera"))
+        device_name = str(item.get("device", name))
+        device = driver.getDevice(device_name)
+        if device is None:
+            if name == "front":
+                raise RuntimeError(f"camera device not found: {device_name}")
+            print(f"[client] optional camera missing: {device_name}", flush=True)
+            continue
+        device.enable(period_ms)
+        try:
+            cam_fov = float(device.getFov())
+        except Exception:
+            cam_fov = 1.2
+        mount = item.get("mount") or [3.2, 0.0, 1.3]
+        camera_specs.append({
+            "name": name,
+            "device": device,
+            "w": int(device.getWidth()),
+            "h": int(device.getHeight()),
+            "fov": cam_fov,
+            "mount": [float(v) for v in mount],
+            "yaw": float(item.get("yaw", 0.0)),
+            "pitch": float(item.get("pitch", 0.2)),
+        })
+    if not camera_specs:
+        raise RuntimeError("no camera devices found")
+    front_cam = next((item for item in camera_specs if item["name"] == "front"),
+                     camera_specs[0])
+    camera = front_cam["device"]
+    width, height = front_cam["w"], front_cam["h"]
+    fov = front_cam["fov"]
     # Roadside blocks carry a `model` string; recognition is the only channel
     # that tells us "the camera actually saw this one". Without it the viewer
-    # would draw scenery the car never looked at.
+    # would draw scenery the car never looked at. Only the front camera has
+    # Recognition nodes; the surround cameras are for the ground BEV.
     try:
         recognition = bool(camera.hasRecognition())
     except Exception:
@@ -222,10 +277,6 @@ def main() -> None:
         except Exception as exc:
             recognition = False
             print(f"[client] recognition enable failed: {exc}", flush=True)
-    try:
-        fov = float(camera.getFov())
-    except Exception:
-        fov = 1.2
     gps = enable_optional(driver, config["devices"]["gps"], period_ms)
     radar = enable_optional(driver, config["devices"].get("radar", "radar"), period_ms)
     imu = enable_optional(driver, config["devices"]["inertial_unit"], period_ms)
@@ -236,7 +287,7 @@ def main() -> None:
         driver, config["devices"].get("right_steer_sensor", "right_steer_sensor"), period_ms)
 
     print(
-        f"[client] camera={width}x{height} fov={fov:.2f} "
+        f"[client] cameras={len(camera_specs)} front={width}x{height} fov={fov:.2f} "
         f"basic_step={timestep_ms}ms control={dt * 1000:.0f}ms ({steps_per_control} steps)",
         flush=True,
     )
@@ -255,6 +306,18 @@ def main() -> None:
         "vehicle": {"wheelbase": 2.6, "max_steer": max_steer, "max_speed": max_speed},
         "camera": {"w": width, "h": height, "fov": fov, "enc": "jpeg",
                    "q": jpeg_quality},
+        "cameras": [
+            {
+                "name": item["name"],
+                "w": item["w"],
+                "h": item["h"],
+                "fov": item["fov"],
+                "mount": item["mount"],
+                "yaw": item["yaw"],
+                "pitch": item["pitch"],
+            }
+            for item in camera_specs
+        ],
         "control_hz": hz,
     }
     if radar is not None:
@@ -318,81 +381,104 @@ def main() -> None:
 
             if sock is not None:
                 if pending_seq is None:
-                    raw = camera.getImage()
-                    if raw is None or len(raw) != width * height * 4:
-                        bad_frames += 1
-                        if bad_frames == 1 or bad_frames % 20 == 0:
-                            print(f"[client] bad camera frame (count={bad_frames})", flush=True)
+                    jpegs: dict[str, bytes] = {}
+                    for spec in camera_specs:
+                        data = encode_camera(spec, jpeg_quality)
+                        if data is None:
+                            if spec["name"] == "front":
+                                bad_frames += 1
+                                if bad_frames == 1 or bad_frames % 20 == 0:
+                                    print(f"[client] bad front camera frame "
+                                          f"(count={bad_frames})", flush=True)
+                                break
+                            continue
+                        jpegs[spec["name"]] = data
+                    if "front" not in jpegs:
+                        # Drop this control tick; the server keeps the car
+                        # stopped until a valid front frame arrives.
+                        pass
                     else:
-                        bgra = np.frombuffer(raw, np.uint8).reshape(height, width, 4)
-                        bgr = bgra[..., :3]
-                        ok, jpg = cv2.imencode(
-                            ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
-                        if not ok:
-                            bad_frames += 1
-                        else:
-                            seq += 1
-                            header = {
-                                "sim_time": float(driver.getTime()),
-                                "v": kmh_to_mps(float(driver.getCurrentSpeed())),
-                                "steer": float(driver.getSteeringAngle()),
-                                "yaw_rate": float(gyro.getValues()[2]) if gyro else 0.0,
-                                "enc": "jpeg",
-                            }
-                            if gps is not None:
-                                header["gps"] = [float(v) for v in gps.getValues()]
-                            if recognition:
-                                try:
-                                    seen = camera.getRecognitionObjects()
-                                    if seen:
-                                        header["recognitions"] = [
-                                            {"id": int(obj.getId()),
-                                             "model": str(obj.getModel())}
-                                            for obj in seen
-                                        ]
-                                except Exception:
-                                    pass
-                            if imu is not None:
-                                rpy = imu.getRollPitchYaw()
-                                header["yaw"] = float(rpy[2])
-                                header["roll"] = float(rpy[0])
-                                header["pitch"] = float(rpy[1])
-                            if gyro is not None:
-                                g = gyro.getValues()
-                                header["gyro"] = [float(g[0]), float(g[1]),
-                                                  float(g[2])]
-                            if left_steer_sensor is not None and right_steer_sensor is not None:
-                                header["steer_measured"] = 0.5 * (
-                                    float(left_steer_sensor.getValue())
-                                    + float(right_steer_sensor.getValue()))
-                            if radar is not None:
-                                try:
-                                    targets = radar.getTargets()
-                                    header["radar"] = {
-                                        "targets": [
-                                            [round(float(t.distance), 3),
-                                             round(float(t.speed), 3),
-                                             round(float(t.azimuth), 4),
-                                             round(float(t.receiver_power), 1)]
-                                            for t in targets[:12]
-                                        ]
-                                    }
-                                except Exception as exc:
-                                    header["radar"] = {
-                                        "targets": [], "error": str(exc)[:60]}
+                        seq += 1
+                        header = {
+                            "sim_time": float(driver.getTime()),
+                            "v": kmh_to_mps(float(driver.getCurrentSpeed())),
+                            "steer": float(driver.getSteeringAngle()),
+                            "yaw_rate": float(gyro.getValues()[2]) if gyro else 0.0,
+                            "enc": "jpeg",
+                        }
+                        if gps is not None:
+                            header["gps"] = [float(v) for v in gps.getValues()]
+                        if recognition:
                             try:
-                                send_message(sock, FRAME, seq, header, jpg.tobytes())
-                                pending_seq = seq
-                                pending_sent_at = time.perf_counter()
-                            except (ConnectionError, OSError) as exc:
-                                print(f"[client] send error: {exc}", flush=True)
-                                try:
-                                    sock.close()
-                                finally:
-                                    sock = None
-                                pending_seq = None
-                                next_connect = time.monotonic() + float(
-                                    config["server"]["retry_interval_s"])
+                                seen = camera.getRecognitionObjects()
+                                if seen:
+                                    header["recognitions"] = [
+                                        {"id": int(obj.getId()),
+                                         "model": str(obj.getModel())}
+                                        for obj in seen
+                                    ]
+                            except Exception:
+                                pass
+                        if imu is not None:
+                            rpy = imu.getRollPitchYaw()
+                            header["yaw"] = float(rpy[2])
+                            header["roll"] = float(rpy[0])
+                            header["pitch"] = float(rpy[1])
+                        if gyro is not None:
+                            g = gyro.getValues()
+                            header["gyro"] = [float(g[0]), float(g[1]),
+                                              float(g[2])]
+                        if left_steer_sensor is not None and right_steer_sensor is not None:
+                            header["steer_measured"] = 0.5 * (
+                                float(left_steer_sensor.getValue())
+                                + float(right_steer_sensor.getValue()))
+                        if radar is not None:
+                            try:
+                                targets = radar.getTargets()
+                                header["radar"] = {
+                                    "targets": [
+                                        [round(float(t.distance), 3),
+                                         round(float(t.speed), 3),
+                                         round(float(t.azimuth), 4),
+                                         round(float(t.receiver_power), 1)]
+                                        for t in targets[:12]
+                                    ]
+                                }
+                            except Exception as exc:
+                                header["radar"] = {
+                                    "targets": [], "error": str(exc)[:60]}
+                        parts: list[bytes] = []
+                        camera_header: list[dict] = []
+                        offset = 0
+                        for spec in camera_specs:
+                            data = jpegs.get(spec["name"])
+                            if data is None:
+                                continue
+                            camera_header.append({
+                                "name": spec["name"],
+                                "offset": offset,
+                                "length": len(data),
+                                "w": spec["w"],
+                                "h": spec["h"],
+                                "fov": round(float(spec["fov"]), 4),
+                            })
+                            parts.append(data)
+                            offset += len(data)
+                        header["cameras"] = camera_header
+                        payload = b"".join(parts)
+                        try:
+                            send_message(sock, FRAME, seq, header, payload)
+                            pending_seq = seq
+                            pending_sent_at = time.perf_counter()
+                        except (ConnectionError, OSError) as exc:
+                            print(f"[client] send error: {exc}", flush=True)
+                            try:
+                                sock.close()
+                            finally:
+                                sock = None
+                            pending_seq = None
+                            next_connect = time.monotonic() + float(
+                                config["server"]["retry_interval_s"])
 
                 if sock is not None and pending_seq is not None:
                     try:

@@ -7,7 +7,7 @@
 常用目标（`make help` 查看全部）：
 
 ```bash
-make check        # py_compile + 154 个单测
+make check        # py_compile + 179 个单测
 make smoke        # 无界面启动 server + Webots 约 12 s，打印圈数/越界/帧数
 make smoke-obstacle # 静态障碍物场景，检查检测、跟停和 0 越界
 make smoke-avoid  # 空场景借道：静态车挡道、左车道空，检查绕行/回原车道
@@ -54,7 +54,7 @@ client/
   protos/road/                    # Road/StraightRoadSegment/CurvedRoadSegment + 纹理
   protos/traffic/                 # Stop/SpeedLimit/Caution/Yield/ParkingLines/TrafficCone
   protos/appearances/             # Asphalt/Pavement + 纹理
-  protos/VisionCar.proto          # 继承 Car，挂相机/GPS/IMU/Gyro
+  protos/VisionCar.proto          # 继承 Car，挂四路相机/GPS/IMU/Gyro
   controllers/autopilot/          # 20 Hz 取图 + TCP + Driver 执行 + 断连降级
   controllers/lead_car/           # E3.3.0 场景前车轨迹控制器（不进入 ego 控制）
   config/client.json
@@ -89,9 +89,9 @@ server/
   tools/replay.py                 # 回放回归
   tools/perception_audit.py       # 单目/雷达测距、测速、TTC 离线审计
   tools/sr_scene_export.py        # trace → 中立 SR 场景流（感知重建道路 + 拟合 + 曲率）
-  tests/                          # 154 个单测
+  tests/                          # 179 个单测
 viewer_three/                     # three.js SR HMI 离线回放
-  index.html                      # 固定追尾/俯视 + HUD + 相机 PIP + 局部/全程路面
+  index.html                      # 追尾/俯视/自由 + HUD + 相机/环视 BEV PIP + 局部/全路径
   js/main.js                      # 场景组装/插值/相机控制/感知道路渲染
   vendor/                         # three@0.187.0（MIT，本地 vendored，离线可用）
 assets/                           # Kit Cidade 低模资产（CC0，本地下载，gitignored）
@@ -183,6 +183,7 @@ export WEBOTS_HOME=/Applications/Webots.app/Contents
 - `latest.jpg`：最新回传画面（默认每 5 帧）；
 - `frames/`：原始 client JPEG（默认每 20 帧；`--record-all` 时每帧）；
 - `overlays/`：车道 BEV、掩码、拟合中心线、`e/ψ/κ/conf` 叠加图（2 Hz）；
+- `surround/`：四路相机地面环视 BEV（2 Hz，`save_surround`）；
 - `control.jsonl`：每帧输入/感知/控制/GT/故障标记；
 - `replay_report.json`：回放回归结果（运行 replay 后生成）；
 - `metrics.json`：帧率、模式计数、置信度分位、时延分位、圈数、GT 横向误差、故障帧数。
@@ -363,7 +364,7 @@ make regression-avoid
 | 400 帧避障回放 | `steer/speed/confidence/e/psi/kappa` 最大偏差 0.000000 |
 | 单测 | 82 个通过 |
 
-限制：没有后/侧感知，不能证明真实交通下的变道安全；只在同向双车道、左车道空闲、静态目标的场景中验证。真实变道前应优先补后/侧相机或毫米波雷达。
+限制：借道控制仍未使用侧后相机；新增的四路相机只用于地面环视 BEV，不能证明真实交通下的变道安全。只在同向双车道、左车道空闲、静态目标的场景中验证。真实变道前应优先把侧后相机接入目标检测/跟踪。
 
 ## E3.3.0 动态前车跟踪与跟随（2026-11-25）
 
@@ -456,11 +457,11 @@ make regression-follow
 - 新素材怎么做才合规：[docs/asset_spec.md](docs/asset_spec.md) —— 米制、底面中心锚点、材质槽、道路剖面规范
 
 ```bash
-make sr-record    # Webots 里录 45 s（相机识别路边景物），产物在 server/artifacts
+make sr-record    # Webots 里录到一圈或停车（SR_LAPS/SR_STALL），产物在 server/artifacts
 make sr-play      # 导出最近一次 track.wbt 的 run，并在 :8000 起 viewer（会打印 URL）
 ```
 
-`sr-record` 自己起 server 和 headless Webots，`sr-play` 自己挑 run，不需要传 `SR_RUN`、`SR_ROAD` 或 `PYTHON`。时长用 `SR_SECONDS=90` 覆盖。
+`sr-record` 自己起 server 和 headless Webots，`sr-play` 自己挑 run，不需要传 `SR_RUN`、`SR_ROAD` 或 `PYTHON`。默认录到 **1 圈**、停车 **8 s** 或硬上限 **180 s** 自动结束，可用 `SR_LAPS`/`SR_STALL`/`SR_SECONDS` 覆盖。`sr-record` 默认 `SR_LANE_SEARCH=1.2`（放宽弯道跟踪窗）并关闭障碍物门限（`track.wbt` 的黄色中心线会被锥桶检测误判）；当前可录满 1 圈：`run_20261201-142706` 为 1.000 圈 / 50.95 s，score p50 0.34 m / p95 0.98 m。第一个弯仍有约 0.4 s 的短暂停车，随后恢复。
 
 选 run 的规则：server 把客户端上报的世界名写进 `run.json`，`sr-play` 只接受 `SR_WORLD`（默认 `track.wbt`）录的那一次，避免把 smoke/跟车/避障的录像当成 SR 场景；旧录像没有 `run.json` 时回退到最新一次并打印 warning，也可以显式 `SR_RUN=...` 指定。
 
@@ -485,7 +486,7 @@ make assets                                                            # 拉取 
 
 **中心线拟合**：栅格累积线逐点仍有 ±0.3 m 横向噪声，直接连成带子，曲率会在 ±0.9 1/m 间跳（赛道最紧的弯才 0.0667 1/m），画面上就是锯齿。每点用 ±7.5 m 邻域做 `x(t)/y(t)` 二次最小二乘，取中心值和一二阶导，得到位置、切向、曲率三者一致的平滑线，且不做积分所以无漂移。拟合后相邻点 |Δκ| p95 从 0.566 降到 **0.0045**，κ 分布 sd 0.0364（真值 0.0325）。
 
-**只画附近**：路面按自车前方 80 m / 后方 28 m 裁切，窗口两端用透明度 smoothstep 淡出（前 55→75 m、后 12→24 m），看不到硬切边。`R` 键或「局部路面」按钮切全程。闭环段在渲染层把段首复制到段尾，窗口跨越接缝时不会闪断。
+**只画附近**：路面、路侧环境、覆盖带、tiles 和 props 都按自车前方 80 m / 后方 40 m 裁切，窗口外用雾淡出，看不到硬切边。`R` 键或「全路径」按钮切到固定三分之四俯视，关闭裁切与雾，一次展示整条重建路径；再按返回局部视角。闭环段在渲染层把段首复制到段尾，窗口跨越接缝时不会闪断。
 
 **路面是扫掠出来的，不是 tile 拼的**：导出器给一条 14 点横断面（**双车道 7 m**、路缘石顶 0.16 m、人行道 0.8 m、绿化 1 m、中心标线），渲染器沿重建中心线扫掠成连续曲面，**每个站位的路宽都精确等于 7.000 m**。中心线在 `+1.75`——ego 在右车道，路面向左多出一条对向车道，和 Webots 里的 7 m 一致。刚性 tile 拼曲线必留楔形缝（缝宽 ≈ `L²/(8R)`，5.38 m 段在 15 m 弯上就是 24 cm），缩小 tile 只是把缝变小，不会归零。改风格 = 改剖面表或材质表，不动几何——详见 [docs/asset_spec.md](docs/asset_spec.md)。
 
@@ -493,9 +494,9 @@ make assets                                                            # 拉取 
 
 **路边布点**：`static.props` 由导出器生成（33 项 / 10 个模型），渲染器只按 `model + x/y/yaw/scale` 摆 `InstancedMesh`。被用到的 glb 会拷进 `<run>/models/`，每个 run 自包含。
 
-已实现：自车/轨迹、感知重建路面（多段、带洞、曲率连续、两端淡出）、路边资产、相机/雷达覆盖扇区、逐帧感知车道带（`L` 开关）、雷达点（接近红/远离蓝）、融合/radar-only 目标框、相机 PIP、速度/间距 HUD；追尾（越肩）与俯视两档固定视角，20 Hz 数据插值回放。
+已实现：自车/轨迹、感知重建路面（多段、带洞、曲率连续、两端淡出）、路边资产、相机/雷达覆盖扇区、逐帧感知车道带（`L` 开关）、雷达点（接近红/远离蓝）、融合/radar-only 目标框、相机 PIP、四路环视地面 BEV PIP、速度/间距 HUD；追尾（越肩）/俯视/自由视角，`R` 全路径演示，20 Hz 数据插值回放。
 
-边界：只显示相机 ±34°、雷达 ±45.8° 的观测扇区，不声称 360°；**位姿仍来自 `gps/yaw`（仿真定位），所以是"感知几何 + 仿真位姿"，不是纯感知 SLAM**；几何只覆盖车走过和看到过的走廊，第一圈之前没有路；Kit Cidade 资产已下载但尚未布点。进展、复现命令与下一步见可行性稿 [§5.1](docs/sr_reconstruction_feasibility.md#51-进展与交接2026-11-27)。
+边界：3D 场景只显示前相机 ±34°、雷达 ±45.8° 的观测扇区，不声称 360° 目标感知；右下角 `surround` 是四路相机地面 BEV，只补地面覆盖。**位姿仍来自 `gps/yaw`（仿真定位），所以是"感知几何 + 仿真位姿"，不是纯感知 SLAM**；几何只覆盖车走过和看到过的走廊，第一圈之前没有路；Kit Cidade 资产已下载但尚未布点。进展、复现命令与下一步见可行性稿 [§5.1](docs/sr_reconstruction_feasibility.md#51-进展与交接2026-11-27)。
 
 ## 测试
 
@@ -503,12 +504,12 @@ make assets                                                            # 拉取 
 python3 -m unittest discover -s server/tests -v
 ```
 
-154 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入、回放对比、世界生成（中心线黄/边界白/抑制 Road PROTO 默认白线/标线无高光）和 SR 场景流导出（坐标换算/雷达世界点/道路边界/帧拷贝/感知道路重建/无效帧过滤/15 m 弯道曲率保持/布点不侵入车道/布点可复现）。
+179 个用例覆盖协议/单位、环道几何与按车道 scenery 配置、双车道线跟踪与冷启动、障碍物检测/路径门控/跟停/锁存、空场景借道/回原车道/目标车道丢失、车道仲裁与借道后 handover、动态目标关联/距离变化率/保距停车与再起步、雷达目标解析/几何约定/融合关联/EMA/TTC、Pure Pursuit 符号/限速/横向偏移、auto/manual 管线、安全门控、链路回退、故障注入、回放对比、世界生成（中心线黄/边界白/抑制 Road PROTO 默认白线/标线无高光）、四路环视 BEV（相机偏航/地面投影/四象限覆盖）和 SR 场景流导出（坐标换算/雷达世界点/道路边界/帧拷贝/感知道路重建/无效帧过滤/15 m 弯道曲率保持/布点不侵入车道/布点可复现）。
 
 ## 已知事项
 
 - 速度单位：协议、server、算法统一 **m/s**；Webots `vehicle.Driver` 的 `setCruisingSpeed/getCurrentSpeed` 使用 **km/h**，client 在边界换算（`units.py`，已有单测）。
-- 相机安装在车头（`translation 3.2 0 0.9`，离地 1.3 m），俯仰 `rotation 0 1 0 0.20`；server 相机模型参数在 `config.json` 的 `camera` 段。
+- 前相机在车头（`translation 3.2 0 0.9`，离地 1.3 m，俯仰 `0.20`），左/右/后相机在车身两侧和尾部（宽 FOV、向下俯视），只用于地面环视 BEV；client 的 `cameras` 列表和 `header.cameras` 携带四路标定/偏移，server 相机模型参数在 `config.json` 的 `camera` 段。
 - 雷达安装在车头 `(3.2, 0, 0.5)`，水平 ±45.8°、1–80 m。Webots 雷达量的是目标**包围盒中心**、方位角正=右、速度正=远离；换算常量在 `config.json` 的 `radar` 段（`target_center_offset_m=1.35`、`target_overhang_m=0.35`、`range_bias_m=0.08`、`lateral_sign=-1`），换车或换几何后必须用审计工具重新标定。
 - Webots 雷达对脚本前车的原始速度噪声 sd≈0.66 m/s（配置值是 0.05，但遥移动演员会引入抖动），融合用 EMA(α=0.3) 后实测 0.2–0.5 m/s；真实多普勒雷达不需要这么大滤波。
 - `--radar` 只影响跟车分支，E3.1 静态障碍逻辑不变；雷达设备始终采样，因此新录制的 trace 都带 `radar_raw` 和融合 debug。5 m/s `make smoke-radar` 是当前验收基线；3 m/s 弯道尾段的“原地久停”已由丢失策略（按接近速度判断）修正，剩下的是覆盖盲区。

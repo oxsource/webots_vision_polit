@@ -25,5 +25,51 @@
     "left_steer_sensor": "left_steer_sensor",
     "right_steer_sensor": "right_steer_sensor"
   },
-  "track": "stadium_v2"
+  "track": "stadium_v2",
+  "cameras": [
+    {
+      "name": "front",
+      "device": "camera",
+      "mount": [
+        3.2,
+        0.0,
+        1.3
+      ],
+      "yaw": 0.0,
+      "pitch": 0.2
+    },
+    {
+      "name": "left",
+      "device": "camera_left",
+      "mount": [
+        1.35,
+        0.9,
+        1.3
+      ],
+      "yaw": 1.5708,
+      "pitch": 0.7
+    },
+    {
+      "name": "right",
+      "device": "camera_right",
+      "mount": [
+        1.35,
+        -0.9,
+        1.3
+      ],
+      "yaw": -1.5708,
+      "pitch": 0.7
+    },
+    {
+      "name": "rear",
+      "device": "camera_rear",
+      "mount": [
+        -0.45,
+        0.0,
+        1.3
+      ],
+      "yaw": 3.14159,
+      "pitch": 0.6
+    }
+  ]
 }

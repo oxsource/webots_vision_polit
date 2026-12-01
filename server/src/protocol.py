@@ -7,7 +7,7 @@ Frame layout (all integers big-endian):
     type         H    1=hello, 2=frame, 3=control, 4=reset, 5=error, 6=hello_ack
     seq          I
     header_len   I    JSON (UTF-8)
-    payload_len  I    binary payload (JPEG for frames)
+    payload_len  I    binary payload (one or more JPEGs for frames)
 
 Keep this file in sync with client/controllers/autopilot/protocol.py.
 """
@@ -32,7 +32,7 @@ HELLO_ACK = 6
 
 HEADER_STRUCT = struct.Struct("!4sHHIII")
 MAX_HEADER = 64 * 1024
-MAX_PAYLOAD = 2 * 1024 * 1024
+MAX_PAYLOAD = 8 * 1024 * 1024
 
 
 class ProtocolError(Exception):

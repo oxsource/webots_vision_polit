@@ -30,6 +30,7 @@ from protocol import (CONTROL, ERROR, FRAME, HELLO, HELLO_ACK, VERSION,
                       ProtocolError, recv_message, send_message)
 from teleop import TeleopState
 from perception.radar import apply_follow_tuning
+from perception.surround import SurroundBEV
 from eval.track import Track, TrackEvaluator
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -51,6 +52,7 @@ def load_config() -> dict:
         "save_frames": True,
         "frame_every": 20,
         "save_overlay": True,
+        "save_surround": True,
         "overlay_every": 10,
         "record_max": 0,
         "artifacts_dir": "artifacts",
@@ -184,8 +186,18 @@ def parse_args(config: dict) -> argparse.Namespace:
                         help="record every frame for replay regression")
     parser.add_argument("--max-sim-seconds", type=float, default=None,
                         help="stop the run after this simulation time (0 = off)")
+    parser.add_argument("--no-obstacle", action="store_true",
+                        help="disable the static-obstacle gate (SR road recording)")
+    parser.add_argument("--lane-search-half-width", type=float, default=None,
+                        help="override the lane tracker search half-width (m)")
+    parser.add_argument("--max-laps", type=float, default=None,
+                        help="stop after this many laps (0 = off)")
+    parser.add_argument("--stall-seconds", type=float, default=None,
+                        help="stop after the controller stays in stop mode this long (0 = off)")
     parser.add_argument("--record-max", type=int, default=0,
                         help="stop recording after N frames (0 = unlimited)")
+    parser.add_argument("--overlay-every", type=int, default=None,
+                        help="save a lane BEV overlay every N frames (default config)")
     parser.add_argument("--fault", choices=MODES, default=None,
                         help="fault mode: blur|noise|darken|occlude|black|missing|freeze")
     parser.add_argument("--fault-after", type=float, default=None,
@@ -242,6 +254,45 @@ def handshake(conn: socket.socket, run_id: str, speed_limit: float,
     return hello.header
 
 
+def decode_cameras(msg) -> tuple[dict[str, np.ndarray], dict[str, bytes]]:
+    """Split a frame payload into named JPEGs.
+
+    New clients send ``header["cameras"]`` with byte offsets; old clients send
+    one JPEG as the whole payload, which is treated as the front camera.
+    """
+    specs = msg.header.get("cameras")
+    if not isinstance(specs, list) or not specs:
+        if not msg.payload:
+            return {}, {}
+        frame = cv2.imdecode(np.frombuffer(msg.payload, np.uint8),
+                             cv2.IMREAD_COLOR)
+        if frame is None:
+            return {}, {}
+        return {"front": frame}, {"front": msg.payload}
+
+    frames: dict[str, np.ndarray] = {}
+    jpegs: dict[str, bytes] = {}
+    payload = msg.payload or b""
+    for spec in specs[:8]:
+        if not isinstance(spec, dict):
+            continue
+        name = str(spec.get("name", "camera"))
+        try:
+            offset = int(spec.get("offset", 0))
+            length = int(spec.get("length", 0))
+        except (TypeError, ValueError):
+            continue
+        if offset < 0 or length <= 0 or offset + length > len(payload):
+            continue
+        data = payload[offset:offset + length]
+        frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if frame is None:
+            continue
+        frames[name] = frame
+        jpegs[name] = data
+    return frames, jpegs
+
+
 def annotate(frame: np.ndarray, control: Control, latency_ms: float) -> np.ndarray:
     vis = frame.copy()
     debug = control.debug
@@ -264,6 +315,10 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     client_info = handshake(conn, run_id, pipeline.max_speed, teleop.snapshot().mode)
     logger.note_client(client_info)
+    surround = SurroundBEV.from_hello(client_info, config)
+    if surround is not None:
+        print(f"[server] surround BEV: {len(surround.cameras)} cameras "
+              f"({', '.join(c.name for c in surround.cameras)})", flush=True)
     print(f"[server] client connected from {addr}", flush=True)
 
     display_enabled = args.display
@@ -274,6 +329,9 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
     frame_every = 1 if args.record_all else int(config.get("frame_every", 20))
     record_max = args.record_max if args.record_max > 0 else int(
         config.get("record_max", 0))
+    max_laps = float(config.get("max_laps", 0.0) or 0.0)
+    stall_seconds = float(config.get("stall_seconds", 0.0) or 0.0)
+    stop_since = None
     frames = 0
     report_start = time.monotonic()
     last_seq = -1
@@ -291,21 +349,14 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
             last_seq = msg.seq
 
             t0 = time.perf_counter()
-            frame = None
-            if msg.payload:
-                frame = cv2.imdecode(np.frombuffer(msg.payload, np.uint8),
-                                     cv2.IMREAD_COLOR)
+            camera_frames, camera_jpegs = decode_cameras(msg)
+            frame = camera_frames.get("front")
             sim_time = float(msg.header.get("sim_time", 0.0) or 0.0)
             frame = injector.apply(frame, sim_time, msg.seq)
             fault_mode = injector.mode_at(sim_time)
             control = pipeline.step(frame, msg.header, teleop.snapshot())
             control.seq = msg.seq
             send_message(conn, CONTROL, msg.seq, control.to_header())
-            max_sim = float(config.get("max_sim_seconds", 0.0) or 0.0)
-            if max_sim > 0.0 and sim_time >= max_sim:
-                print(f"[server] sim cap {max_sim:.1f} s reached; closing run",
-                      flush=True)
-                break
             latency_ms = (time.perf_counter() - t0) * 1000.0
 
             gt = None
@@ -314,13 +365,47 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
                 gt = evaluator.update(float(gps[0]), float(gps[1]))
             logger.log(msg.seq, msg.header, control, latency_ms, len(msg.payload),
                        gt, fault_mode)
+
+            # End the run on a completed lap or a persistent stop, so a
+            # "record the whole route" invocation returns by itself instead
+            # of recording a stopped car until the wall-clock timeout.
+            max_sim = float(config.get("max_sim_seconds", 0.0) or 0.0)
+            if max_sim > 0.0 and sim_time >= max_sim:
+                print(f"[server] sim cap {max_sim:.1f} s reached; closing run",
+                      flush=True)
+                stop_event.set()
+                break
+            if stall_seconds > 0.0:
+                if control.mode == "stop":
+                    if stop_since is None:
+                        stop_since = sim_time
+                    elif sim_time - stop_since >= stall_seconds:
+                        print(f"[server] stopped for {sim_time - stop_since:.1f} s; "
+                              "closing run", flush=True)
+                        stop_event.set()
+                        break
+                else:
+                    stop_since = None
+            if (max_laps > 0.0 and gt
+                    and float(gt.get("laps", 0.0)) >= max_laps):
+                print(f"[server] lap cap {max_laps:.2f} reached "
+                      f"({float(gt['laps']):.2f}); closing run", flush=True)
+                stop_event.set()
+                break
             write_preview = config.get("save_preview", True) and not args.no_preview
             if write_preview:
                 logger.save_preview(frame, msg.seq, preview_every)
             if save_frames:
-                logger.save_frame_jpeg(msg.payload, msg.seq, frame_every, record_max)
+                logger.save_frame_jpeg(camera_jpegs.get("front", b""), msg.seq,
+                                       frame_every, record_max)
             if config.get("save_overlay", True):
                 logger.save_overlay(control.vis, msg.seq, overlay_every)
+            if (surround is not None and config.get("save_surround", True)
+                    and msg.seq % max(1, overlay_every) == 0):
+                lane_debug = dict(control.debug.get("ego_lane") or {})
+                lane_debug.setdefault("kappa", control.debug.get("kappa", 0.0))
+                surround_vis = surround.render(camera_frames, lane_debug)
+                logger.save_surround(surround_vis, msg.seq, 1)
 
             if display_enabled and frame is not None:
                 try:
@@ -363,6 +448,17 @@ def main() -> None:
         raise SystemExit("--avoid and --follow are mutually exclusive")
     if args.max_sim_seconds is not None:
         config["max_sim_seconds"] = float(args.max_sim_seconds)
+    if args.no_obstacle:
+        config.setdefault("obstacle", {})["enabled"] = False
+    if args.overlay_every is not None:
+        config["overlay_every"] = max(1, int(args.overlay_every))
+    if args.lane_search_half_width is not None:
+        config.setdefault("lane", {})["search_half_width"] = float(
+            args.lane_search_half_width)
+    if args.max_laps is not None:
+        config["max_laps"] = float(args.max_laps)
+    if args.stall_seconds is not None:
+        config["stall_seconds"] = float(args.stall_seconds)
     if args.avoid:
         config.setdefault("avoidance", {})["enabled"] = True
     if args.follow:

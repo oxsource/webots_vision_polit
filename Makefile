@@ -61,7 +61,12 @@ AUDIT_OUT   ?=
 SR_RUN      ?= $(shell ls -dt server/artifacts/run_* 2>/dev/null | head -1)
 SR_PORT     ?= 8000
 SR_ROAD     ?= sensor
-SR_SECONDS  ?= 45
+SR_SECONDS  ?= 180
+SR_LAPS     ?= 1
+SR_STALL    ?= 8
+SR_MAX_SIM  ?= 240
+SR_LANE_SEARCH ?= 0.75
+SR_OVERLAY_EVERY ?= 2
 SR_WORLD    ?= client/worlds/track.wbt
 SR_PICK     ?= $(PYTHON) server/tools/sr_pick_run.py
 
@@ -77,10 +82,10 @@ help:
 	@echo "Webots vision autopilot"
 	@echo ""
 	@echo "  SR 场景（两步）"
-	@echo "  make sr-record         Webots 里录 $(SR_SECONDS)s（相机识别路边景物），产物在 server/artifacts"
+	@echo "  make sr-record         Webots 里录到 $(SR_LAPS) 圈或停车 $(SR_STALL)s（硬上限 $(SR_SECONDS)s，SR_LANE_SEARCH=$(SR_LANE_SEARCH)），含四路环视 BEV，产物在 server/artifacts"
 	@echo "  make sr-play           导出最新 run 并在 :$(SR_PORT) 起 viewer（SR_ROAD=sensor|map）"
 	@echo ""
-	@echo "  make check             py_compile + 150 unit tests"
+	@echo "  make check             py_compile + unit tests"
 	@echo "  make smoke             headless server+Webots ~12 s, prints metrics"
 	@echo "  make smoke-obstacle    static cone/car scenario, checks obstacle stop"
 	@echo "  make smoke-avoid       static car + empty adjacent lane, checks lane-change avoidance"
@@ -386,15 +391,25 @@ sr-demo: sr-export
 # `sr-record` leaves a run in server/artifacts; `sr-play` exports whatever is
 # newest and serves it. No SR_RUN, no SR_ROAD, no PYTHON needed.
 sr-record:
-	@echo "== SR record: $(SR_WORLD), $(SR_SECONDS)s =="
-	@$(PYTHON) server/src/main.py --speed $(SPEED) > $(SERVER_LOG) 2>&1 & \
-	spid=$$!; trap 'kill $$spid 2>/dev/null' EXIT INT TERM; \
+	@echo "== SR record: $(SR_WORLD), lap $(SR_LAPS), stall $(SR_STALL)s, cap $(SR_SECONDS)s =="
+	@$(PYTHON) server/src/main.py --speed $(SPEED) --no-obstacle \
+		--lane-search-half-width $(SR_LANE_SEARCH) \
+		--overlay-every $(SR_OVERLAY_EVERY) \
+		--max-laps $(SR_LAPS) --stall-seconds $(SR_STALL) \
+		--max-sim-seconds $(SR_MAX_SIM) > $(SERVER_LOG) 2>&1 & \
+	spid=$$!; \
 	sleep 2; \
 	PATH="$(dir $(PYTHON)):$$PATH" WEBOTS_HOME=$(WEBOTS_HOME) \
 		$(TIMEOUT) -k 5 $(SR_SECONDS) $(WEBOTS) \
 		--batch --mode=fast --stdout --stderr --port=$(WEBOTS_PORT) $(SR_WORLD) \
-		> $(WEBOTS_LOG) 2>&1 || true; \
-	sleep 1; kill -TERM $$spid 2>/dev/null; wait $$spid 2>/dev/null || true
+		> $(WEBOTS_LOG) 2>&1 & \
+	wpid=$$!; \
+	trap 'kill -TERM $$spid $$wpid 2>/dev/null' EXIT INT TERM; \
+	n=0; \
+	while kill -0 $$spid 2>/dev/null && kill -0 $$wpid 2>/dev/null \
+		&& [ $$n -lt $(SR_SECONDS) ]; do sleep 1; n=$$((n+1)); done; \
+	kill -TERM $$spid $$wpid 2>/dev/null || true; \
+	wait $$spid 2>/dev/null || true; wait $$wpid 2>/dev/null || true
 	@run=$$(ls -dt server/artifacts/run_* | head -1); \
 	  printf 'run:    %s\nframes: %s\n' "$$run" "$$(wc -l < $$run/control.jsonl | tr -d ' ')"; \
 	  echo "next:   make sr-play"

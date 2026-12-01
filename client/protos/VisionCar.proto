@@ -59,6 +59,7 @@ PROTO VisionCar [
           }
         ]
       }
+      # Front camera: the lane detector's long-range view.
       Pose {
         translation 3.2 0 0.9
         rotation 0 1 0 0.20
@@ -79,6 +80,68 @@ PROTO VisionCar [
               maxRange 80
               occlusion 1
             }
+          }
+        ]
+      }
+      # Surround cameras: wider and shorter range, they only feed the ground
+      # BEV. The pitch is applied in the camera's own frame after the yaw, so
+      # all four look down at the road rather than at the horizon.
+      Pose {
+        translation 1.35 0.9 0.9
+        rotation 0 0 1 1.5708
+        children [
+          Pose {
+            rotation 0 1 0 0.70
+            children [
+              Camera {
+                name "camera_left"
+                width 640
+                height 480
+                # Very wide: the side camera has to see the near corner of the
+                # ground BEV, not just the horizon.
+                fieldOfView 2.4
+                near 0.05
+                far 40
+              }
+            ]
+          }
+        ]
+      }
+      Pose {
+        translation 1.35 -0.9 0.9
+        rotation 0 0 1 -1.5708
+        children [
+          Pose {
+            rotation 0 1 0 0.70
+            children [
+              Camera {
+                name "camera_right"
+                width 640
+                height 480
+                fieldOfView 2.4
+                near 0.05
+                far 40
+              }
+            ]
+          }
+        ]
+      }
+      Pose {
+        translation -0.45 0 0.9
+        rotation 0 0 1 3.14159
+        children [
+          Pose {
+            rotation 0 1 0 0.60
+            children [
+              Camera {
+                name "camera_rear"
+                width 640
+                height 480
+                fieldOfView 2.4
+                near 0.05
+                far 40
+              }
+            ]
           }
         ]
       }
