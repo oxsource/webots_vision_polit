@@ -84,6 +84,8 @@ static.road.profile [[offset, height, kind], ...]  横断面，沿中心线扫�
 2. 相邻 segment 之间**不保证连通**——那是数据里的洞，渲染器必须照实断开。
 3. 点字段顺序固定：`x, y, heading, n, kappa`。`heading` 单位 rad，`n` = 观测次数（浮点），`kappa` 单位 1/m（左正右负）。
 4. `n` 是**必须外露**的信息，用于视觉编码（§5 V2），不是可选字段。
+5. **锚点是右车道中心，不是瞬时 ego 车道中心**。剖面是 7 m 双车道常量，所以 ego 换到左车道时，导出器必须用标线颜色（黄线在哪一侧）把观测平移回右车道中心；否则整条路面会随换道横移一条车道（3.5 m 折弯）。车道归属带 3 帧滞回。
+6. **每条 segment 做全局平滑**：局部二次拟合后，再用二阶差分惩罚的全局样条（Whittaker）压掉曲率尖峰；位置只移动厘米级，`heading` 由平滑后位置重新取 ±2 点弦。局部拟合保证贴合，全局样条保证不出现“折弯”。
 
 `props` 的语义：
 
@@ -102,8 +104,8 @@ static.road.profile [[offset, height, kind], ...]  横断面，沿中心线扫�
 
 1. `profile` 是**横断面常量**，每项 `[offset, height, kind]`：`offset` 为相对车道中心的横向偏移（米，左正）、`height` 为离地高度、`kind` 是该点与**下一点**之间条带的材质槽。
 2. 渲染器沿 `traced.segments` 逐段扫掠：对每条 segment 的相邻两点、剖面的相邻两点，生成一个四边形。拓扑固定，几何连续。
-3. 材质槽 ∈ {`grass`, `pavement`, `kerb`, `asphalt`}，颜色由渲染器的样式表给（换风格改这里，不动几何）。
-4. 当前剖面：**双车道 7 m**（`+5.25 … -1.75`，中心线在 `+1.75`，因为 ego 在右车道）、路缘石顶 0.16 m、人行道 0.8 m、绿化 1 m。实测扫掠后 14 点 × 13 条带，路面宽度在每个站位都是 **7.000 m**。
+3. 材质槽 ∈ {`grass`, `pavement`, `kerb`, `asphalt`, `marking`}，颜色由渲染器的样式表给（换风格改这里，不动几何）。`marking` 必须用**负 `polygonOffset`**（朝相机偏）绘制，否则与沥青共面时 z-fighting 会把线边啃成波浪。
+4. 当前剖面：**双车道 7 m**（`+5.25 … -1.75`，中心线在 `+1.75`，因为 ego 在右车道）、路缘石顶 0.16 m、人行道 0.8 m、绿化 1 m。实测扫掠后 14 点 × 13 条带，路面宽度在每个站位都是 **7.000 m**。中心线是独立的 **0.18 m 条带**（`+1.84 … +1.66`，取自 `track.json line_width`），抬到 0.03 m（沥青基准 0.02 m），每个站位的宽度都恒为 0.180 m、中心恒在 +1.75 m。
 
 ### 3.3 `frames[]`——逐帧观测
 
@@ -132,6 +134,8 @@ hud      {mode, v, target, gap, ttc}
 | G4 | 观测次数必须外露并用于视觉编码 | 实测，`n` 字段 | 无法区分"看过一次"和"几十帧共识" |
 | G5 | 位姿是仿真真值，必须标注，不得回灌 | `meta.pose` + `truth_fed_back` | 把真值当感知卖，结论失效 |
 | G6 | 重建精度基线 | 实测 p50 **0.317 m**、p95 **0.878 m**（vs 仿真真值车道中心） | 超过基线要先解释数据，不是先调渲染 |
+| G7 | 存储的 `heading` 必须是点列位置的实际切向（±2 点弦）；剖面沿它扫掠 | 实测，`_align_headings` 在 0.5 m 重采样后统一为 ±2 点弦切向 | heading 与走向不一致时，常偏移条带（中心线）横移 `offset·tan Δθ`；5° 就能让 1.75 m 线摆 0.15 m |
+| G8 | 道路锚点稳定：segments 以**右车道中心**为锚，换道不得平移路面；每段必须过全局平滑，不得有曲率尖峰 | 实测 `run_20261130-175528` 偏差 p50 **3.538 → 0.337 m**；`run_20261127-144402` 几何 \|κ\| p95 **0.099 → 0.085**、max **0.138 → 0.092**，>0.1 尖峰 **2 → 0** | 锚点跟着瞬时 ego 车道走 → 换道处整条路横移一条车道；局部拟合留下曲率尖峰 → 画面上的折弯 |
 
 曲率、精度、覆盖三个数字都可以用 `--score` 复现，不应手工记：
 
@@ -206,11 +210,12 @@ make sr-export SR_RUN=... SR_SCORE=1
 - [ ] 覆盖扇区角度取自 `meta.sensors`
 - [ ] 局部裁切跨闭环接缝不闪断
 - [ ] 路面由 `static.road.profile` 扫掠而成，路宽在每个站位都等于 `lane_width_m`
+- [ ] 中心线条带宽度恒为 0.18 m、比沥青高 1 cm，不 z-fighting
 - [ ] 窗口两端渐变淡出，看不到硬切边
 - [ ] `props` 由导出器给出，渲染器不改位置/间距/朝向
 - [ ] 同一 seed 的 `props` 逐项一致
 - [ ] `meta.truth_fed_back == false` 且 `meta.pose` 有标注
-- [ ] `make check` 154 用例通过
+- [ ] `make check` 174 用例通过
 
 锁定契约的测试（新渲染器接入时这些必须仍然绿）：
 
@@ -218,6 +223,9 @@ make sr-export SR_RUN=... SR_SCORE=1
 | --- | --- |
 | `test_sensor_road_is_built_from_lane_model_only` | G1、G4（sensor 模式无 map 几何） |
 | `test_sensor_road_preserves_bend_curvature` | G3（15 m 弯径向误差 < 0.5 m、κ ∈ [0.060, 0.075]） |
+| `test_headings_follow_the_position_tangent` | G7（heading 等于点列弦切向） |
+| `test_lane_assignment_anchors_the_road_to_the_right_lane` | G8（换道不平移路面） |
+| `test_spline_smooth_removes_curvature_spikes` | G8（全局平滑压掉曲率尖峰） |
 | `test_sensor_road_skips_invalid_lane_frames` | G2（无效帧不贡献几何） |
 | `test_export_minimal_scene`（`road="map"`） | map 对照模式仍可用 |
 | `test_stride_keeps_first_sample` | 抽帧语义 |
@@ -233,3 +241,5 @@ make sr-export SR_RUN=... SR_SCORE=1
 | 2026-11-30 | 路面改为 kit tile 拼装（`kind=="road"` + `parts` + `z`） | 纯色带不像道路；tile 的 `asfalto` primitive 可分离，缩放到 3.5 m 正好等于车道宽 |
 | 2026-11-30 | **推翻上一条**：路面改为横断面扫掠（`static.road.profile`），`kind=="road"` 取消 | tile 拼曲线必留楔形缝（`L²/(8R)`，5.38 m 段在 15 m 弯上 24 cm）；素材规范见 `asset_spec.md` |
 | 2026-11-30 | `props` 改为相机识别驱动（`meta.props_source`、`blocks_seen/total`） | 景物必须在仿真世界里存在且被扫到；随机布点画的是没人感知过的世界 |
+| 2026-12-01 | G7：`heading` 统一为点列切向；中心线加宽到 0.18 m、抬高 1 cm；`marking` 材质槽与负 `polygonOffset` | 拟合 heading 与走向差 ~5°，使 1.75 m 常偏移条带在弯上摆 ~0.18 m；标线 0.10 m 偏窄且与沥青共面 z-fighting |
+| 2026-12-01 | G8：道路锚点固定为右车道中心；每段中心线加二阶差分惩罚的全局样条 | 换道时整条路面横移 3.5 m 形成折弯；局部拟合残留曲率尖峰 max 0.138（真值 0.067） |

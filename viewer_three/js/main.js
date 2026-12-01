@@ -481,10 +481,14 @@ function buildRoadSurface(road, traced) {
   for (const [kind, positions] of bands) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    // The painted line sits on the asphalt; bias it toward the camera so it
+    // never z-fights the carriageway into a wavy edge.
+    const paint = kind === 'marking';
     const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
       color: ROAD_STYLE[kind] ?? 0x555555, roughness: 1.0, metalness: 0.0,
       side: THREE.DoubleSide, polygonOffset: true,
-      polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+      polygonOffsetFactor: paint ? -3 : 1,
+      polygonOffsetUnits: paint ? -3 : 1,
     }));
     mesh.frustumCulled = false;
     scene.add(mesh);

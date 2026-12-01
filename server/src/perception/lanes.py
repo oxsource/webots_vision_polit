@@ -173,6 +173,11 @@ class LaneObservation:
     confidence: float = 0.0
     reference_x: float = 7.0
     rear_offset: float = 0.0
+    # Which lane the model is tracking: 0 = rightmost, 1 = the lane to its
+    # left. In right-hand traffic the yellow centre line is the lane's left
+    # boundary when it is in the right lane, and its right boundary when it is
+    # in the left lane, so the marking colour labels the lane.
+    lane_index: int = 0
     # What kind of marking bounds each side. A lane boundary is a white solid
     # line; the far side of a two-way road is a yellow line, usually dashed.
     # Reporting them separately is what lets a consumer treat a centre line as
@@ -234,6 +239,14 @@ class LaneDetector:
         bootstrap_cooldown_s: float = 0.5,
         start_centered: bool = True,
         initial_offset: float = 0.0,
+        # Re-acquisition must not lock onto the adjacent lane. After a loss,
+        # a model whose rear-axle offset differs from the last reliable one by
+        # more than this (a whole lane is 3.5 m) is rejected, and the tracker
+        # keeps looking instead of following the wrong lane. Normal frame-to-
+        # frame noise is not gated: this only runs when the short memory has
+        # already expired.
+        reassign_max_jump_m: float = 1.5,
+        assignment_memory_s: float = 3.0,
         draw_debug: bool = True,
     ) -> None:
         self.camera = camera
@@ -255,6 +268,8 @@ class LaneDetector:
         self.line_bias = line_bias
         self.bootstrap_curvature = bootstrap_curvature
         self.bootstrap_cooldown_s = bootstrap_cooldown_s
+        self.reassign_max_jump_m = reassign_max_jump_m
+        self.assignment_memory_s = assignment_memory_s
         self.start_centered = start_centered
         self.initial_offset = float(initial_offset)
         self.draw_debug = draw_debug
@@ -277,6 +292,12 @@ class LaneDetector:
         # Mark classification needs history: an 8 m view can sit entirely in
         # the gap of a dashed line, so a single frame says nothing.
         self._mark_hist: dict[str, list[tuple[int, int]]] = {"left": [], "right": []}
+        # Lane assignment and the longer-lived reference used to reject a
+        # re-acquisition into the adjacent lane.
+        self._lane_index = 0
+        self._lane_votes = 0
+        self._held_rear: float | None = None
+        self._held_t: float | None = None
 
     def reset(self, initial_offset: float | None = None) -> None:
         """Drop tracking history and re-seed the initial lane-centre prior."""
@@ -289,6 +310,10 @@ class LaneDetector:
         self._last_boot_score = 0.0
         self._frame = 0
         self._mark_hist = {"left": [], "right": []}
+        self._lane_index = 0
+        self._lane_votes = 0
+        self._held_rear = None
+        self._held_t = None
         self._initial_prior = (
             np.array([0.0, 0.0, self.initial_offset], dtype=np.float64)
             if self.start_centered else None
@@ -423,6 +448,14 @@ class LaneDetector:
                                self.bootstrap_curvature):
                     rear = _rear_offset(e0, psi0, kappa0, r)
                     if abs(rear) > 1.5:
+                        continue
+                    # Same re-acquisition rule as `_fit`: a cold start soon
+                    # after losing the lane must come back near the lane it
+                    # lost, not one lane across.
+                    if (self._held_rear is not None and self._held_t is not None
+                            and now - self._held_t <= self.assignment_memory_s
+                            and abs(rear - self._held_rear)
+                            > self.reassign_max_jump_m):
                         continue
                     center = base + 0.5 * kappa0 * ds * ds
                     hits = 0
@@ -607,6 +640,31 @@ class LaneDetector:
             s += step
         return (total, inked, yellow_hits) if total else None
 
+    def _update_lane_index(self, left_color: str, right_color: str) -> int:
+        """Label the ego lane from which side the yellow centre line is on.
+
+        Right-hand traffic: yellow on the left boundary means the ego is in
+        the right lane; yellow on the right boundary means it is in the left
+        lane. The label only changes after three consecutive agreeing frames,
+        so one bleached or misclassified line cannot re-assign the lane.
+        """
+        candidate = None
+        if left_color == "yellow" and right_color != "yellow":
+            candidate = 0
+        elif right_color == "yellow" and left_color != "yellow":
+            candidate = 1
+        if candidate is None:
+            self._lane_votes = 0
+            return self._lane_index
+        if candidate == self._lane_index:
+            self._lane_votes = 0
+            return self._lane_index
+        self._lane_votes += 1
+        if self._lane_votes >= 3:
+            self._lane_index = candidate
+            self._lane_votes = 0
+        return self._lane_index
+
     def _fit(self, left_pts, right_pts, stats: dict, now: float,
              prior: np.ndarray | None = None,
              mask: np.ndarray | None = None,
@@ -660,6 +718,24 @@ class LaneDetector:
                 "reason": "geometry", "kappa": round(kappa, 3),
                 "psi": round(psi, 3), **stats})
 
+        # Re-acquiring after the short memory expired is where the detector
+        # used to lock onto the adjacent lane: the local fit is valid but its
+        # centre is a whole lane sideways. A whole lane is 3.5 m, so reject a
+        # rear-axle jump larger than `reassign_max_jump_m` from the last
+        # reliable model; the pipeline then keeps the old lane (or stops)
+        # instead of driving across. This is deliberately gated on `_center is
+        # None`: normal frame-to-frame noise has no jump limit.
+        if self._center is None:
+            raw_e = float(np.polyval(center, self.reference_x))
+            raw_rear = _rear_offset(raw_e, psi, kappa, self.reference_x)
+            if (self._held_rear is not None and self._held_t is not None
+                    and now - self._held_t <= self.assignment_memory_s
+                    and abs(raw_rear - self._held_rear)
+                    > self.reassign_max_jump_m):
+                return self._memory_only(now, {
+                    "reason": "reassign_jump",
+                    "jump": round(raw_rear - self._held_rear, 3), **stats})
+
         if (self._center is not None and self._last_valid_t is not None
                 and now - self._last_valid_t < 0.3):
             alpha = self.smoothing
@@ -675,6 +751,8 @@ class LaneDetector:
         psi = math.atan(d1)
         kappa = d2 / (1.0 + d1 * d1) ** 1.5
         rear = _rear_offset(e, psi, kappa, self.reference_x)
+        self._held_rear = rear
+        self._held_t = now
         if both and abs(rear) > 1.5:
             conf *= 0.5
         mark = stats.get("mark") or {}
@@ -693,6 +771,7 @@ class LaneDetector:
             left_cover, self._mark_hist["left"])
         right_style, right_color, right_cover_v = self._mark_kind(
             right_cover, self._mark_hist["right"])
+        self._update_lane_index(left_color, right_color)
 
         obs = LaneObservation(
             valid=True,
@@ -702,6 +781,7 @@ class LaneDetector:
             confidence=conf,
             reference_x=self.reference_x,
             rear_offset=rear,
+            lane_index=self._lane_index,
             left_style=left_style,
             left_color=left_color,
             right_style=right_style,
@@ -714,6 +794,7 @@ class LaneDetector:
                 "rms": round(0.5 * (left_rms + right_rms), 4)
                 if both else round(min(left_rms, right_rms), 4),
                 "sides": "both" if both else ("left" if left_coeff is not None else "right"),
+                "lane_index": self._lane_index,
                 "markings": {
                     "left": [left_style, left_color, round(left_cover_v, 2)],
                     "right": [right_style, right_color, round(right_cover_v, 2)],
@@ -740,11 +821,12 @@ class LaneDetector:
         if self._center is None or self._last_valid_t is None:
             return LaneObservation(
                 valid=False, confidence=0.0, reference_x=self.reference_x,
-                debug=debug)
+                lane_index=self._lane_index, debug=debug)
         age = max(0.0, now - self._last_valid_t)
         if age > self.memory_s:
             return LaneObservation(
                 valid=False, confidence=0.0, reference_x=self.reference_x,
+                lane_index=self._lane_index,
                 debug={**debug, "memory_age": round(age, 3)})
         conf = self._last_conf * math.exp(-age / max(self.memory_s / 2.0, 1e-3))
         center = self._center
@@ -761,6 +843,7 @@ class LaneDetector:
             confidence=conf,
             reference_x=self.reference_x,
             rear_offset=_rear_offset(e, psi, kappa, self.reference_x),
+            lane_index=self._lane_index,
             debug={**debug, "memory_age": round(age, 3)},
         )
 

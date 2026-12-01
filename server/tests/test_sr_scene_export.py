@@ -10,9 +10,10 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "server" / "src"))
 
 from tools.sr_scene_export import (  # noqa: E402
-    ROAD_PROFILE, TracedRoad, _model_extent, _resample, export,
-    load_lane_reference, place_props, props_clear_of_road, props_from_blocks,
-    read_run_meta, seen_block_ids, write_index,
+    ROAD_PROFILE, TracedRoad, _align_headings, _model_extent, _resample,
+    _spline_smooth, export, load_lane_reference, place_props,
+    props_clear_of_road, props_from_blocks, read_run_meta, seen_block_ids,
+    write_index,
 )
 
 
@@ -290,6 +291,76 @@ class SrSceneExportTests(unittest.TestCase):
             self.assertGreater(prop["scale"], 0.0)
             self.assertTrue(prop["model"])
 
+    def test_headings_follow_the_position_tangent(self):
+        # An offset strip is only straight if the swept heading matches the
+        # direction the points move; a 5 deg mismatch pushed the 1.75 m line
+        # ~0.18 m sideways on a bend.
+        seg = [[0.0, 0.0, 3.0, 1.0, 0.0],
+               [0.5, 0.1, 3.0, 1.0, 0.0],
+               [1.0, 0.4, 3.0, 1.0, 0.0],
+               [1.5, 0.9, 3.0, 1.0, 0.0],
+               [2.0, 1.6, 3.0, 1.0, 0.0]]
+        out = _align_headings(seg, 2)
+        self.assertEqual([p[:2] for p in out], [p[:2] for p in seg])
+        for i, point in enumerate(out):
+            lo = max(0, i - 2)
+            hi = min(len(seg) - 1, i + 2)
+            expected = math.atan2(seg[hi][1] - seg[lo][1],
+                                  seg[hi][0] - seg[lo][0])
+            self.assertAlmostEqual(point[2], expected, places=4)
+
+    def markings(self, left, right):
+        return {"left": ["unknown", left, 0.5],
+                "right": ["unknown", right, 0.5]}
+
+    def test_lane_assignment_anchors_the_road_to_the_right_lane(self):
+        # When the ego is in the left lane its lane model sits one lane to
+        # the left. The 7 m profile is anchored to the right-lane centre, so
+        # the sample must be shifted back; otherwise the road jumps a lane.
+        trace = TracedRoad(7.0, lane_width=3.5)
+        lane = {"markings": self.markings("white", "yellow")}
+        for _ in range(3):
+            trace._lane_of(lane)
+        self.assertEqual(trace._lane_index, 1)
+        trace.add(0.0, 3.5, 0.0, {"valid": True, "e": 0.0, "psi": 0.0,
+                                  "kappa": 0.0, **lane})
+        cells = trace.cells()
+        self.assertTrue(cells)
+        self.assertLess(max(abs(c[1]) for c in cells), 0.3)
+
+    def test_lane_assignment_needs_three_frames(self):
+        trace = TracedRoad(7.0, lane_width=3.5)
+        lane = {"markings": self.markings("white", "yellow")}
+        self.assertEqual(trace._lane_of(lane), 0)
+        self.assertEqual(trace._lane_of(lane), 0)
+        self.assertEqual(trace._lane_of(lane), 1)
+        # Unknown colour must not reset or flip the assignment.
+        self.assertEqual(
+            trace._lane_of({"markings": self.markings("unknown", "unknown")}), 1)
+
+    def test_spline_smooth_removes_curvature_spikes(self):
+        # A millimetre-scale zigzag is an implausible curvature of ~1 1/m; the
+        # global spline must flatten it while leaving the road where it was.
+        zig = [[i * 0.5, 0.06 * (1 if i % 2 else -1), 0.0, 3.0, 0.0]
+               for i in range(40)]
+        out = _spline_smooth(zig, 1.0)
+        self.assertEqual(len(out), len(zig))
+        self.assertEqual(len(out[0]), 5)
+
+        def worst_kappa(points):
+            worst = 0.0
+            for i in range(1, len(points) - 1):
+                a = math.atan2(points[i][1] - points[i - 1][1],
+                               points[i][0] - points[i - 1][0])
+                b = math.atan2(points[i + 1][1] - points[i][1],
+                               points[i + 1][0] - points[i][0])
+                worst = max(worst, abs(((b - a + math.pi) % (2 * math.pi))
+                                       - math.pi) / 0.5)
+            return worst
+
+        self.assertLess(worst_kappa(out), 0.5 * worst_kappa(zig))
+        self.assertLess(max(abs(p[1]) for p in out), 0.06)
+
     def test_road_profile_matches_the_lane(self):
         profile = ROAD_PROFILE
         offsets = [o for o, _, kind in profile if kind == "asphalt"]
@@ -305,6 +376,13 @@ class SrSceneExportTests(unittest.TestCase):
         marking = [o for o, _, kind in profile if kind == "marking"]
         self.assertEqual(len(marking), 1)
         self.assertTrue(1.6 < marking[0] < 1.9)
+        # It is a real 0.18 m band (track.json line_width), lifted clear of
+        # the asphalt so it cannot z-fight into a wavy edge.
+        mi = next(i for i, p in enumerate(profile) if p[2] == "marking")
+        m_off, m_h, _ = profile[mi]
+        n_off, _ = profile[mi + 1][:2]
+        self.assertAlmostEqual(abs(m_off - n_off), 0.18, places=3)
+        self.assertGreater(m_h, 0.02)
         for offset, height, kind in profile:
             self.assertLess(abs(offset), 9.0)
             self.assertLess(abs(height), 0.5)

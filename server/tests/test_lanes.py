@@ -121,6 +121,66 @@ class LaneFitTests(unittest.TestCase):
         self.assertEqual(obs.confidence, 0.0)
 
 
+class LaneAssignmentTests(unittest.TestCase):
+    def make_detector(self):
+        return LaneDetector(CameraModel(), lane_width=3.5, draw_debug=False)
+
+    def test_lane_index_follows_the_yellow_centre_line(self):
+        detector = self.make_detector()
+        self.assertEqual(detector._update_lane_index("yellow", "white"), 0)
+        # A single frame is not enough: it takes three agreeing frames.
+        self.assertEqual(detector._update_lane_index("white", "yellow"), 0)
+        self.assertEqual(detector._update_lane_index("white", "yellow"), 0)
+        self.assertEqual(detector._update_lane_index("white", "yellow"), 1)
+        # Unknown colour holds the assignment.
+        self.assertEqual(detector._update_lane_index("unknown", "unknown"), 1)
+        detector._update_lane_index("yellow", "white")
+        detector._update_lane_index("yellow", "white")
+        self.assertEqual(detector._update_lane_index("yellow", "white"), 0)
+
+    def offset_lane(self, center):
+        s = np.linspace(6.8, 9.5, 40)
+        half = 3.5 / 2.0
+        left = np.column_stack([s, np.full_like(s, center + half)])
+        right = np.column_stack([s, np.full_like(s, center - half)])
+        return left.tolist(), right.tolist(), {
+            "rows": 40, "both": 40, "left": 40, "right": 40}
+
+    def test_reacquire_rejects_a_whole_lane_jump(self):
+        detector = self.make_detector()
+        # Last reliable lane was centred on the car, 1 s ago.
+        detector._center = None
+        detector._held_rear = 0.0
+        detector._held_t = 0.0
+        left, right, stats = self.offset_lane(3.5)  # one lane to the left
+        obs = detector._fit(left, right, stats, 1.0)
+        self.assertFalse(obs.valid)
+        self.assertEqual(obs.debug.get("reason"), "reassign_jump")
+
+    def test_reacquire_accepts_the_same_lane(self):
+        detector = self.make_detector()
+        detector._center = None
+        detector._held_rear = 0.0
+        detector._held_t = 0.0
+        left, right, stats = self.offset_lane(0.0)
+        obs = detector._fit(left, right, stats, 1.0)
+        self.assertTrue(obs.valid)
+        self.assertAlmostEqual(obs.e, 0.0, places=2)
+
+    def test_jump_gate_only_runs_when_reacquiring(self):
+        # While the lane is being tracked frame-to-frame there is no jump
+        # limit; the short memory and EMA already smooth normal noise.
+        detector = self.make_detector()
+        detector._center = np.zeros(3)
+        detector._last_valid_t = 0.9
+        detector._last_conf = 0.5
+        detector._held_rear = 0.0
+        detector._held_t = 0.0
+        left, right, stats = self.offset_lane(3.5)
+        obs = detector._fit(left, right, stats, 1.0)
+        self.assertTrue(obs.valid)
+
+
 class DualLaneTests(unittest.TestCase):
     def make_detector(self):
         return LaneDetector(CameraModel(), lane_width=3.5, draw_debug=False)

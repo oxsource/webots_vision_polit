@@ -200,6 +200,129 @@ def _drop_repeats(points: list[list[float]]) -> list[list[float]]:
     return out
 
 
+def _align_headings(seg: list[list[float]], half: int = 2) -> list[list[float]]:
+    """Set each stored heading to the tangent of the stored positions.
+
+    The profile is swept along ``heading``; if it disagrees with the direction
+    the points actually move, a constant-offset strip (the 1.75 m centre line)
+    is pushed sideways by that angle. The fit's heading drifted up to ~5 deg
+    from the path on the bend, so the painted line meandered ~0.18 m. The
+    chord over +-half samples is the tangent the drawn centreline really has.
+    Positions are untouched.
+    """
+    n = len(seg)
+    if n < 3:
+        return seg
+    out: list[list[float]] = []
+    for i, point in enumerate(seg):
+        lo = max(0, i - half)
+        hi = min(n - 1, i + half)
+        heading = math.atan2(seg[hi][1] - seg[lo][1],
+                             seg[hi][0] - seg[lo][0])
+        out.append([point[0], point[1], round(heading, 4), *point[3:]])
+    return out
+
+
+def _banded2_factor(main: list[float], off1: list[float],
+                    off2: list[float]) -> tuple[list[float], list[float], list[float]]:
+    """LDL^T factor of a symmetric positive-definite pentadiagonal matrix."""
+    n = len(main)
+    l1 = [0.0] * n
+    l2 = [0.0] * n
+    diag = [0.0] * n
+    for k in range(n):
+        value = main[k]
+        if k >= 1:
+            value -= l1[k] * l1[k] * diag[k - 1]
+        if k >= 2:
+            value -= l2[k] * l2[k] * diag[k - 2]
+        diag[k] = value
+        if k + 1 < n:
+            value = off1[k]
+            if k >= 1:
+                value -= l2[k + 1] * l1[k] * diag[k - 1]
+            l1[k + 1] = value / diag[k]
+        if k + 2 < n:
+            l2[k + 2] = off2[k] / diag[k]
+    return l1, l2, diag
+
+
+def _banded2_solve(l1: list[float], l2: list[float], diag: list[float],
+                   rhs: list[float]) -> list[float]:
+    """Solve a factored pentadiagonal system in O(n)."""
+    n = len(rhs)
+    z = [0.0] * n
+    for i in range(n):
+        value = rhs[i]
+        if i >= 1:
+            value -= l1[i] * z[i - 1]
+        if i >= 2:
+            value -= l2[i] * z[i - 2]
+        z[i] = value
+    y = [z[i] / diag[i] for i in range(n)]
+    out = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        value = y[i]
+        if i + 1 < n:
+            value -= l1[i + 1] * out[i + 1]
+        if i + 2 < n:
+            value -= l2[i + 2] * out[i + 2]
+        out[i] = value
+    return out
+
+
+def _spline_smooth(seg: list[list[float]], lam: float = 1.0
+                   ) -> list[list[float]]:
+    """Global smoothing spline: penalised second difference along the road.
+
+    The local quadratic fit still lets the grid's metre-scale lateral noise
+    through as curvature spikes (measured |kappa| p95 0.10 / max 0.14 on a bend
+    whose true value is 0.067). A per-segment Whittaker smoother is a single
+    global least-squares problem over the whole centreline:
+
+        min  sum_i |p_i - q_i|^2 + lam * sum_i |q_{i-1} - 2 q_i + q_{i+1}|^2
+
+    A = I + lam * D^T D is pentadiagonal and symmetric, so this stays O(n) and
+    keeps the exporter free of numpy. Positions move by centimetres; the
+    second-difference penalty removes the sparse curvature spikes, which is
+    what reads as a kink in the swept road. The stored heading is taken from
+    the smoothed positions (same +-2 sample chord as ``_align_headings``) so
+    the profile sweep can never shear against its own centreline.
+    """
+    n = len(seg)
+    if n < 6 or lam <= 0.0:
+        return seg
+    main = [0.0] * n
+    off1 = [0.0] * (n - 1)
+    off2 = [0.0] * (n - 2)
+    for j in range(n):
+        edge = 6.0 if 2 <= j <= n - 3 else (5.0 if j in (1, n - 2) else 1.0)
+        main[j] = 1.0 + lam * edge
+    for j in range(n - 1):
+        off1[j] = lam * (-4.0 if 1 <= j <= n - 3 else -2.0)
+    for j in range(n - 2):
+        off2[j] = lam
+    l1, l2, diag = _banded2_factor(main, off1, off2)
+    xs = _banded2_solve(l1, l2, diag, [p[0] for p in seg])
+    ys = _banded2_solve(l1, l2, diag, [p[1] for p in seg])
+    out: list[list[float]] = []
+    for i, point in enumerate(seg):
+        lo = max(0, i - 2)
+        hi = min(n - 1, i + 2)
+        heading = math.atan2(ys[hi] - ys[lo], xs[hi] - xs[lo])
+        if 0 < i < n - 1:
+            a = math.atan2(ys[i] - ys[i - 1], xs[i] - xs[i - 1])
+            b = math.atan2(ys[i + 1] - ys[i], xs[i + 1] - xs[i])
+            ds = 0.5 * (math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1])
+                        + math.hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i]))
+            kappa = (((b - a + math.pi) % (2.0 * math.pi)) - math.pi) / max(ds, 1e-6)
+        else:
+            kappa = point[4] if len(point) > 4 else 0.0
+        out.append([round(xs[i], 3), round(ys[i], 3), round(heading, 4),
+                    point[3], round(kappa, 4)])
+    return out
+
+
 def _median_points(seg: list[list[float]], radius: int) -> list[list[float]]:
     """Median-filter the binned centreline positions along the road.
 
@@ -360,14 +483,55 @@ class TracedRoad:
     """
 
     def __init__(self, reference: float, cell: float = 0.5,
-                 s_max: float = 12.0, step: float = 0.5) -> None:
+                 s_max: float = 12.0, step: float = 0.5,
+                 lane_width: float = 3.5, spline_lambda: float = 1.0) -> None:
         self.reference = reference
         self.cell = cell
         self.s_min = reference  # never extrapolate behind the fit point
         self.s_max = s_max
         self.step = step
+        self.lane_width = lane_width
+        self.spline_lambda = spline_lambda
         self._cells: dict[tuple[int, int], list[float]] = {}
         self.samples = 0
+        # Which lane the ego-lane model was tracking: 0 = right, 1 = left.
+        # The road is a fixed 7 m profile anchored to the *right-lane* centre,
+        # so a lane change must not move it. Marking colour says which side the
+        # yellow centre line is on; it is the only lane label perception gives.
+        self._lane_index = 0
+        self._lane_candidate = 0
+        self._lane_votes = 0
+
+    def _lane_of(self, lane: dict) -> int:
+        """Sticky ego-lane index from the colour of the fitted boundaries.
+
+        Right-hand traffic: a yellow line on the ego lane's left is the road
+        centre, so the ego is in the right lane; yellow on its right means the
+        ego is in the left lane. One misclassified frame must not flip the
+        assignment, so the change needs three consecutive frames.
+        """
+        markings = lane.get("markings") or {}
+        left = markings.get("left") or []
+        right = markings.get("right") or []
+        left_color = left[1] if len(left) > 1 else "unknown"
+        right_color = right[1] if len(right) > 1 else "unknown"
+        candidate: int | None = None
+        if left_color == "yellow" and right_color != "yellow":
+            candidate = 0
+        elif right_color == "yellow" and left_color != "yellow":
+            candidate = 1
+        if candidate is None:
+            self._lane_votes = 0
+            return self._lane_index
+        if candidate == self._lane_index:
+            self._lane_votes = 0
+            return self._lane_index
+        self._lane_votes += 1
+        if self._lane_votes >= 3:
+            self._lane_index = candidate
+            self._lane_votes = 0
+            self._lane_candidate = candidate
+        return self._lane_index
 
     def add(self, ex: float, ey: float, yaw: float, lane: dict) -> None:
         if not lane.get("valid"):
@@ -375,12 +539,21 @@ class TracedRoad:
         e = float(lane.get("e", 0.0))
         psi = float(lane.get("psi", 0.0))
         kappa = float(lane.get("kappa", 0.0))
+        lane_index = self._lane_of(lane)
+        # Re-anchor the observation to the right-lane centre, which is the
+        # profile's reference. When the ego is in the left lane its lane model
+        # sits one lane to the left, so shift the start point back by one lane
+        # along the normal. Otherwise a lane change drags the whole surface
+        # sideways and leaves a 3.5 m fold at the transition.
+        offset = -self.lane_width if lane_index == 1 else 0.0
         # Walk the lane as a constant-curvature arc starting at the fit point.
         # The lane model is a sideways polynomial in s, which is fine over the
         # fit window but diverges if extrapolated 20 m into a 15 m bend: the
         # point has to be integrated along arc length, not offset sideways
         # from a straight line (that was worth 20+ m of error at the far end).
-        x, y, heading = self.reference, e, psi
+        x = self.reference - offset * math.sin(psi)
+        y = e + offset * math.cos(psi)
+        heading = psi
         s = self.reference
         self._mark(ex, ey, yaw, x, y, heading)
         while s < self.s_max - 1e-9:
@@ -562,6 +735,10 @@ class TracedRoad:
         # that folds it back over the road -- the visible flap. Resample the
         # fitted line to the cell size so the sweep always advances.
         out = _resample(out, self.cell)
+        # The local fit is still per-point; a global spline removes the sparse
+        # curvature spikes (the kinks) without moving the road sideways.
+        out = _spline_smooth(out, self.spline_lambda)
+        out = _align_headings(out, 2)
         return _drop_repeats(out)
 
 
@@ -674,8 +851,11 @@ ROAD_PROFILE: tuple[tuple[float, float, str], ...] = (
     (5.40, 0.15, "pavement"),
     (5.25, 0.16, "kerb"),
     (5.25, 0.02, "asphalt"),    # oncoming lane, outer edge
-    (1.80, 0.02, "marking"),    # centre line
-    (1.70, 0.02, "asphalt"),
+    # The simulator paints an 0.18 m line (track.json line_width) centred on
+    # the lane axis; 0.10 m rendered thinner than reality and, being coplanar
+    # with the asphalt, z-fought into a wavy edge. Lift it 1 cm and widen it.
+    (1.84, 0.03, "marking"),    # centre line
+    (1.66, 0.03, "asphalt"),
     (-1.75, 0.02, "asphalt"),   # ego lane, outer edge
     (-1.90, 0.16, "kerb"),
     (-1.90, 0.15, "pavement"),
@@ -1077,7 +1257,7 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
     # The map centreline is only built in map mode: sensor mode must not read
     # track.json at all, or the whole point of the mode is lost.
     centerline = Centerline(spacing) if road == "map" else None
-    traced = TracedRoad(lane_reference) if road == "sensor" else None
+    traced = TracedRoad(lane_reference, lane_width=lane_width) if road == "sensor" else None
 
     def object_yaw(wx: float, wy: float, ego_yaw: float, lane_model: dict) -> float:
         """Box heading: map centreline in map mode, ego lane model otherwise."""
@@ -1109,6 +1289,8 @@ def export(run_dir: Path, out_dir: Path, stride: int = 1,
             "kappa": round(float(debug.get("kappa", 0.0)), 5),
             "confidence": round(float(ego_lane.get(
                 "confidence", debug.get("confidence", 0.0))), 3),
+            # Which lane the observer was in, read from the yellow centre line.
+            "markings": (debug.get("lane") or {}).get("markings"),
         }
         path.append([round(ex, 3), round(ey, 3), 0.03])
         if traced is not None:

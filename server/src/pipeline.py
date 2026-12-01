@@ -101,6 +101,10 @@ class Pipeline:
                 lane_cfg.get("bootstrap_curvature", 1.0 / 15.0)),
             "bootstrap_cooldown_s": float(
                 lane_cfg.get("bootstrap_cooldown_s", 0.5)),
+            "reassign_max_jump_m": float(
+                lane_cfg.get("reassign_max_jump_m", 1.5)),
+            "assignment_memory_s": float(
+                lane_cfg.get("assignment_memory_s", 3.0)),
             "draw_debug": True,
         }
         if detector is None:
@@ -295,6 +299,7 @@ class Pipeline:
             "e": round(obs.e, 4),
             "psi": round(obs.psi, 4),
             "confidence": round(obs.confidence, 3),
+            "lane_index": obs.lane_index,
             # What kind of mark bounds each side: a lane edge is white solid,
             # a centre line is yellow and usually dashed.
             "markings": obs.debug.get("markings"),
