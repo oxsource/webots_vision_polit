@@ -23,6 +23,7 @@ Or `make sr-demo` for the latest run.
 | --- | --- |
 | `1` / 追尾 | fixed chase camera |
 | `2` / 俯视 | fixed top-down camera |
+| `3` / 自由 | free camera: drag to orbit, right-drag or Shift-drag to pan, wheel to zoom |
 | `space` / 暂停 | play / pause |
 | `←` / `→` | step one sample (20 Hz) |
 | `L` / 车道带 | toggle the perception lane band |

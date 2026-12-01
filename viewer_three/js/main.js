@@ -34,6 +34,7 @@ const hud = {
   play: el('btn-play'),
   viewChase: el('btn-chase'),
   viewBird: el('btn-bird'),
+  viewFree: el('btn-free'),
   speedBtn: el('btn-speed'),
   laneBtn: el('btn-lane'),
   rangeBtn: el('btn-range'),
@@ -56,6 +57,11 @@ camera.up.set(0, 0, 1);
 
 const camEye = new THREE.Vector3(0, -14, 6);
 const camLook = new THREE.Vector3(0, 0, 0.8);
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const free = {
+  target: new THREE.Vector3(), radius: 30, theta: 0, phi: 1.1,
+  drag: null, x: 0, y: 0,
+};
 
 const hemi = new THREE.HemisphereLight(0xdfeaff, 0x222833, 1.7);
 scene.add(hemi);
@@ -112,7 +118,6 @@ const lineMat = (color, opacity) => new THREE.LineBasicMaterial({
   color, transparent: true, opacity });
 
 let centerline = null;
-let egoPath = null;
 let centerlineDrawn = 0;
 
 const radarMax = 96;
@@ -617,7 +622,6 @@ function buildStatic(data) {
   const right = (data.static?.road_right || []).map(vec);
   const shoulderLeft = (data.static?.shoulder_left || []).map(vec);
   const shoulderRight = (data.static?.shoulder_right || []).map(vec);
-  const path = (data.static?.path || []).map(vec);
   if (data.static?.traced) {
     buildRoadSurface(data.static.road, data.static.traced);
     buildTracedRoad(data.static.traced, data.meta?.lane_width_m ?? 3.5);
@@ -634,7 +638,6 @@ function buildStatic(data) {
   }
   setLine(null, left, lineMat(0xb9c6d4, 0.65));
   setLine(null, right, lineMat(0xb9c6d4, 0.65));
-  egoPath = setLine(null, path, lineMat(0x2b9cff, 0.22));
   centerlineDrawn = center.length;
 }
 
@@ -683,7 +686,7 @@ const laneSmooth = { e: 0, psi: 0, kappa: 0, valid: false, lost: 0 };
 // The per-frame lane model is noisy at 20 Hz, and `e/psi/kappa` are read at a
 // point 7 m ahead, so drawing the raw sample makes the band shake and the far
 // end wag. Interpolate between frames, then low-pass with a short time
-// constant; `kappa` is smoothed hardest because the 28 m tail amplifies it.
+// constant; `kappa` is smoothed hardest because the 22 m tail amplifies it.
 function laneTarget(frame, next, mix) {
   const a = frame?.lane;
   const b = next?.lane;
@@ -731,12 +734,12 @@ function updateLaneBand(frame, next, mix, dt) {
   const meta = state.data.meta || {};
   const half = (meta.lane_width_m ?? 4.0) / 2;
   const ref = meta.lane_reference_m ?? 7.0;
-  const span = 28;
+  const span = 22;
   const step = span / (LANE_N - 1);
   const kappa = laneSmooth.kappa;
   // Integrate the lane as an arc: `e + tan(psi)*ds + 0.5*kappa*ds^2` is a
   // sideways polynomial in s, fine over the fit window but it swings off the
-  // road if used to extrapolate 28 m into a 15 m bend.
+  // road if used to extrapolate 22 m into a 15 m bend.
   let x = ref;
   let y = laneSmooth.e;
   let heading = laneSmooth.psi;
@@ -795,9 +798,33 @@ function updateHud(frame, ego, now) {
   hud.progress.style.width = `${((state.time - state.t0) / total) * 100}%`;
 }
 
+function enterFree() {
+  const off = new THREE.Vector3().subVectors(camEye, camLook);
+  const len = off.length();
+  free.target.copy(camLook);
+  free.radius = clamp(len || 30, 2.5, 500);
+  if (len > 1e-3) {
+    free.phi = clamp(Math.acos(clamp(off.z / len, -1, 1)), 0.06, 1.55);
+    free.theta = Math.atan2(off.y, off.x);
+  }
+}
+
 function updateCamera(ego, dt) {
   const eye = new THREE.Vector3();
   const look = new THREE.Vector3();
+  if (state.view === 'free') {
+    camera.up.set(0, 0, 1);
+    const s = Math.sin(free.phi);
+    camEye.set(
+      free.target.x + free.radius * s * Math.cos(free.theta),
+      free.target.y + free.radius * s * Math.sin(free.theta),
+      free.target.z + free.radius * Math.cos(free.phi),
+    );
+    camLook.copy(free.target);
+    camera.position.copy(camEye);
+    camera.lookAt(camLook);
+    return;
+  }
   if (state.view === 'bird') {
     eye.set(ego.x, ego.y, 55);
     look.set(ego.x, ego.y, 0);
@@ -848,9 +875,13 @@ function tick(now) {
 }
 
 function setView(view) {
+  if (view === 'free' && state.view !== 'free') enterFree();
+  if (view !== 'free') free.drag = null;
   state.view = view;
   hud.viewChase.classList.toggle('active', view === 'chase');
   hud.viewBird.classList.toggle('active', view === 'bird');
+  hud.viewFree.classList.toggle('active', view === 'free');
+  renderer.domElement.style.cursor = view === 'free' ? 'grab' : '';
 }
 
 function setPlaying(playing) {
@@ -867,6 +898,7 @@ function step(delta) {
 function bindUi() {
   hud.viewChase.onclick = () => setView('chase');
   hud.viewBird.onclick = () => setView('bird');
+  hud.viewFree.onclick = () => setView('free');
   hud.play.onclick = () => setPlaying(!state.playing);
   hud.speedBtn.onclick = () => {
     state.speed = state.speed === 1 ? 2 : 1;
@@ -885,11 +917,58 @@ function bindUi() {
     if (event.code === 'Space') { event.preventDefault(); setPlaying(!state.playing); }
     if (event.key === '1') setView('chase');
     if (event.key === '2') setView('bird');
+    if (event.key === '3') setView('free');
     if (event.key === 'l' || event.key === 'L') hud.laneBtn.onclick();
     if (event.key === 'r' || event.key === 'R') hud.rangeBtn.onclick();
     if (event.key === 'ArrowLeft') step(-1);
     if (event.key === 'ArrowRight') step(1);
   });
+  const canvas = renderer.domElement;
+  canvas.addEventListener('contextmenu', (event) => {
+    if (state.view === 'free') event.preventDefault();
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    if (state.view !== 'free') return;
+    event.preventDefault();
+    canvas.setPointerCapture(event.pointerId);
+    free.drag = event.button === 2 || event.shiftKey ? 'pan' : 'orbit';
+    free.x = event.clientX;
+    free.y = event.clientY;
+    canvas.style.cursor = 'grabbing';
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!free.drag) return;
+    const dx = event.clientX - free.x;
+    const dy = event.clientY - free.y;
+    free.x = event.clientX;
+    free.y = event.clientY;
+    if (free.drag === 'orbit') {
+      free.theta -= dx * 0.006;
+      free.phi = clamp(free.phi + dy * 0.006, 0.06, 1.55);
+      return;
+    }
+    const h = Math.max(1, canvas.clientHeight);
+    const scale = 2 * free.radius * Math.tan((camera.fov * Math.PI) / 360) / h;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+    free.target.addScaledVector(right, -dx * scale);
+    free.target.addScaledVector(up, dy * scale);
+  });
+  const endDrag = (event) => {
+    if (!free.drag) return;
+    free.drag = null;
+    canvas.style.cursor = state.view === 'free' ? 'grab' : '';
+    if (canvas.hasPointerCapture(event.pointerId)) {
+      canvas.releasePointerCapture(event.pointerId);
+    }
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('wheel', (event) => {
+    if (state.view !== 'free') return;
+    event.preventDefault();
+    free.radius = clamp(free.radius * Math.exp(event.deltaY * 0.0012), 2.5, 500);
+  }, { passive: false });
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -946,7 +1025,7 @@ async function main() {
       ego0.y - Math.sin(ego0.yaw) * 10 + Math.cos(ego0.yaw) * 1.8, 5.4);
     camLook.set(ego0.x + Math.cos(ego0.yaw) * 7,
       ego0.y + Math.sin(ego0.yaw) * 7, 0.9);
-    window.__sr = { state, scene, camera, renderer, egoGroup, trackPool };
+    window.__sr = { state, scene, camera, renderer, egoGroup, trackPool, free };
     requestAnimationFrame(tick);
   } catch (error) {
     hud.error.textContent = `load failed: ${error.message}`;
