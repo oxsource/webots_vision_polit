@@ -187,7 +187,8 @@ class Pipeline:
                        confidence=confidence, debug=debug)
 
     def step(self, frame: np.ndarray | None, header: dict,
-             teleop: TeleopCommand) -> Control:
+             teleop: TeleopCommand,
+             surround_lane: LaneObservation | None = None) -> Control:
         now, dt = self._time(header)
         if frame is None or frame.size == 0:
             self.reset()
@@ -213,7 +214,7 @@ class Pipeline:
             control = self._stop(debug, obs.confidence if obs else 0.0)
             control.vis = obs.vis if obs else None
             return control
-        return self._auto(frame, header, target, now, dt)
+        return self._auto(frame, header, target, now, dt, surround_lane)
 
     def _detect(self, frame: np.ndarray, now: float) -> LaneObservation | None:
         try:
@@ -254,12 +255,20 @@ class Pipeline:
         )
 
     def _auto(self, frame: np.ndarray, header: dict, target: float,
-              now: float, dt: float) -> Control:
+              now: float, dt: float,
+              surround_lane: LaneObservation | None = None) -> Control:
         t0 = time.perf_counter()
         try:
             obs = self.detector.detect(frame, now)
         except Exception as exc:  # never keep driving on a perception bug
             return self._stop({"reason": "perception_error", "error": str(exc)})
+        lane_source = "front"
+        if (surround_lane is not None and surround_lane.valid
+                and (not obs.valid or abs(obs.e) > 1.2
+                     or abs(obs.kappa) > 0.12
+                     or obs.confidence < 0.35)):
+            obs = surround_lane
+            lane_source = "surround"
         t1 = time.perf_counter()
 
         target_obs: LaneObservation | None = None
@@ -297,6 +306,7 @@ class Pipeline:
             "perception_ms": round((t1 - t0) * 1000.0, 3),
             "target_perception_ms": round((t_target - t1) * 1000.0, 3),
             "obstacle_ms": round((t2 - t_target) * 1000.0, 3),
+            "lane_source": lane_source,
         }
         debug["ego_lane"] = {
             "valid": obs.valid,

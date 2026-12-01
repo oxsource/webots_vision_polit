@@ -9,12 +9,13 @@ and only ``cv2.remap`` runs per frame.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import math
 
 import cv2
 import numpy as np
 
-from perception.lanes import CameraModel
+from perception.lanes import CameraModel, LaneObservation, _rear_offset
 
 
 def _camera_from_spec(spec: dict, fallback: dict | None = None) -> CameraModel:
@@ -51,6 +52,11 @@ class SurroundBEV:
     _maps: list = field(default_factory=list, init=False, repr=False)
     _rows: int = field(default=0, init=False, repr=False)
     _cols: int = field(default=0, init=False, repr=False)
+    _lane_prev: tuple[float, float, float] | None = field(
+        default=None, init=False, repr=False)
+    _lane_prev_obs: "LaneObservation | None" = field(
+        default=None, init=False, repr=False)
+    _lane_miss: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._rows = max(1, int(round((self.x_max - self.x_min) / self.res)))
@@ -147,6 +153,106 @@ class SurroundBEV:
         right = self._px(2.45, -0.32)
         cv2.fillPoly(out, [np.asarray([front, left, right], np.int32)],
                      (90, 200, 255), cv2.LINE_AA)
+
+    def _yellow_points(self, view: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Ground-plane points on the yellow centre line, in car metres."""
+        hsv = cv2.cvtColor(view, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, (10, 70, 70), (45, 255, 255))
+        rows, cols = np.nonzero(mask)
+        if rows.size == 0:
+            return np.empty(0), np.empty(0)
+        x = self.x_max - (rows.astype(np.float64) + 0.5) * self.res
+        y = self.y_max - (cols.astype(np.float64) + 0.5) * self.res
+        keep = (x >= 4.0) & (x <= 20.0) & (y >= -7.0) & (y <= 7.0)
+        x, y = x[keep], y[keep]
+        if x.size < 12:
+            return x, y
+        # One lateral median per 0.5 m longitudinal bin; dashes leave gaps.
+        bins = np.floor(x / 0.5).astype(int)
+        bx, by = [], []
+        for key in np.unique(bins):
+            vals = y[bins == key]
+            if vals.size < 1:
+                continue
+            bx.append((key + 0.5) * 0.5)
+            by.append(float(np.median(vals)))
+        return np.asarray(bx), np.asarray(by)
+
+    def lane_observation(self, frames: dict[str, np.ndarray],
+                         reference_x: float = 7.0) -> "LaneObservation | None":
+        """Fit the right-lane centre from the four-camera ground view.
+
+        The front camera is the primary lane sensor, but on the first bend the
+        car can point left of the tangent and lose the right white edge. The
+        yellow centre line is still visible in the surround view; place the
+        ego-lane centre 1.75 m to its right and fit over a much longer arc than
+        the 2.7 m front-camera window. This is a fallback only: it is used when
+        the front fit is invalid, off-lane, or curvature-noisy.
+        """
+        view = self.render(frames, lane=None)
+        x, y = self._yellow_points(view)
+        if x.size < 6 or x.max() - x.min() < 4.0:
+            self._lane_miss += 1
+            return self._held_lane()
+
+        def fit(points_x, points_y):
+            coeff = np.polyfit(points_x, points_y, 2)
+            for _ in range(2):
+                residual = points_y - np.polyval(coeff, points_x)
+                keep = np.abs(residual) < max(0.25, 2.5 * float(
+                    np.sqrt(np.mean(residual ** 2))))
+                if keep.sum() < 12:
+                    break
+                coeff = np.polyfit(points_x[keep], points_y[keep], 2)
+            residual = points_y - np.polyval(coeff, points_x)
+            return coeff, float(np.sqrt(np.mean(residual ** 2)))
+
+        coeff, rms = fit(x, y)
+        e = float(np.polyval(coeff, reference_x)) - 1.75
+        d1 = float(2.0 * coeff[0] * reference_x + coeff[1])
+        psi = math.atan(d1)
+        kappa = float(2.0 * coeff[0] / (1.0 + d1 * d1) ** 1.5)
+        if not (abs(e) <= 2.8 and abs(psi) <= 1.0 and abs(kappa) <= 0.15):
+            self._lane_miss += 1
+            return self._held_lane()
+        if rms > 0.45:
+            self._lane_miss += 1
+            return self._held_lane()
+        # Temporal smoothing keeps the BEV line from twitching between dashes.
+        if self._lane_prev is not None:
+            pe, pp, pk = self._lane_prev
+            if abs(e - pe) < 1.5:
+                alpha = 0.45
+                e = alpha * e + (1.0 - alpha) * pe
+                psi = alpha * psi + (1.0 - alpha) * pp
+                kappa = alpha * kappa + (1.0 - alpha) * pk
+        self._lane_prev = (e, psi, kappa)
+        self._lane_miss = 0
+        conf = max(0.2, min(0.8, 0.15 + 0.04 * len(x) - rms))
+        obs = LaneObservation(
+            valid=True,
+            e=e,
+            psi=psi,
+            kappa=kappa,
+            confidence=conf,
+            reference_x=reference_x,
+            rear_offset=_rear_offset(e, psi, kappa, reference_x),
+            lane_index=0,
+            left_style="unknown",
+            left_color="yellow",
+            right_style="unknown",
+            right_color="white",
+            debug={"source": "surround", "points": int(len(x)),
+                   "rms": round(rms, 3)},
+        )
+        self._lane_prev_obs = obs
+        return obs
+
+    def _held_lane(self) -> "LaneObservation | None":
+        if self._lane_prev_obs is None or self._lane_miss > 40:
+            return None
+        conf = max(0.05, self._lane_prev_obs.confidence * (0.92 ** self._lane_miss))
+        return replace(self._lane_prev_obs, confidence=conf)
 
     def render(self, frames: dict[str, np.ndarray],
                lane: dict | None = None) -> np.ndarray:

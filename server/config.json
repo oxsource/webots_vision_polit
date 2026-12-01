@@ -32,10 +32,10 @@
     "search_half_width": 0.75,
     "search_half_width_fallback": 1.5,
     "lane_index_kappa_max": 0.03,
-            "value_min": 140,
+    "value_min": 140,
     "saturation_max": 85,
     "smoothing": 0.55,
-    "memory_s": 0.5,
+    "memory_s": 3.0,
     "line_bias": 0.17,
     "bootstrap_curvature": 0.0667,
     "bootstrap_cooldown_s": 0.5

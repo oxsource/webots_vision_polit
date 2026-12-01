@@ -354,7 +354,16 @@ def handle_client(conn: socket.socket, addr, args, config, pipeline: Pipeline,
             sim_time = float(msg.header.get("sim_time", 0.0) or 0.0)
             frame = injector.apply(frame, sim_time, msg.seq)
             fault_mode = injector.mode_at(sim_time)
-            control = pipeline.step(frame, msg.header, teleop.snapshot())
+            surround_lane = None
+            if surround is not None:
+                try:
+                    surround_lane = surround.lane_observation(
+                        camera_frames,
+                        float(config.get("lane", {}).get("reference_x", 7.0)))
+                except Exception as exc:
+                    print(f"[server] surround lane fallback: {exc}", flush=True)
+            control = pipeline.step(frame, msg.header, teleop.snapshot(),
+                                    surround_lane=surround_lane)
             control.seq = msg.seq
             send_message(conn, CONTROL, msg.seq, control.to_header())
             latency_ms = (time.perf_counter() - t0) * 1000.0

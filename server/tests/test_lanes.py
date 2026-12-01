@@ -157,6 +157,26 @@ class LaneAssignmentTests(unittest.TestCase):
         self.assertFalse(obs.valid)
         self.assertEqual(obs.debug.get("reason"), "reassign_jump")
 
+    def test_reacquire_rejects_left_lane_when_rear_offset_matches(self):
+        # On a 15 m bend the left-lane model can have almost the same
+        # rear-axle offset as the held right-lane model. The preview offset is
+        # the missing signal: it is a whole lane away.
+        detector = self.make_detector()
+        detector._center = None
+        detector._held_e = -0.54
+        detector._held_rear = -0.03
+        detector._held_t = 0.0
+        s = np.linspace(6.8, 9.5, 40)
+        e0, psi, kappa = 2.19, -0.111, -0.111
+        ds = s - detector.reference_x
+        center = e0 + math.tan(psi) * ds + 0.5 * kappa * ds * ds
+        left = np.column_stack([s, center + 1.75]).tolist()
+        right = np.column_stack([s, center - 1.75]).tolist()
+        stats = {"rows": 40, "both": 40, "left": 40, "right": 40}
+        obs = detector._fit(left, right, stats, 1.0)
+        self.assertFalse(obs.valid)
+        self.assertEqual(obs.debug.get("reason"), "reassign_jump")
+
     def test_reacquire_accepts_the_same_lane(self):
         detector = self.make_detector()
         detector._center = None

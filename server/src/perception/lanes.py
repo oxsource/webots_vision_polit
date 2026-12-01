@@ -347,6 +347,12 @@ class LaneDetector:
         self._lane_index = 0
         self._lane_votes = 0
         self._held_rear: float | None = None
+        # Preview-distance offset of the last reliable model. Rear-axle
+        # offset alone is ambiguous at a bend: a left-lane re-acquisition can
+        # have almost the same rear value as the lane being held. The preview
+        # point is what the tracker actually has to continue from.
+        self._held_e: float | None = None
+        self._held_kappa: float | None = None
         self._held_t: float | None = None
 
     def reset(self, initial_offset: float | None = None) -> None:
@@ -363,6 +369,8 @@ class LaneDetector:
         self._lane_index = 0
         self._lane_votes = 0
         self._held_rear = None
+        self._held_e = None
+        self._held_kappa = None
         self._held_t = None
         self._initial_prior = (
             np.array([0.0, 0.0, self.initial_offset], dtype=np.float64)
@@ -502,11 +510,6 @@ class LaneDetector:
                     # Same re-acquisition rule as `_fit`: a cold start soon
                     # after losing the lane must come back near the lane it
                     # lost, not one lane across.
-                    if (self._held_rear is not None and self._held_t is not None
-                            and now - self._held_t <= self.assignment_memory_s
-                            and abs(rear - self._held_rear)
-                            > self.reassign_max_jump_m):
-                        continue
                     center = base + 0.5 * kappa0 * ds * ds
                     hits = 0
                     visible = 0
@@ -722,6 +725,34 @@ class LaneDetector:
             self._lane_votes = 0
         return self._lane_index
 
+    def _reassign_ok(self, e: float, rear: float, now: float) -> bool:
+        """Reject a cold re-acquisition that lands in the adjacent lane.
+
+        Both the preview offset and the rear-axle offset have to be near the
+        last reliable model. A left-lane fit in a 15 m bend can have a small
+        rear offset (the osculating arc puts it back on the axle), so checking
+        rear alone used to let the detector jump a whole lane and then drag
+        the reconstruction sideways.
+        """
+        if (self._held_t is None
+                or now - self._held_t > self.assignment_memory_s):
+            return True
+        limit = self.reassign_max_jump_m
+        if self._held_e is not None and abs(e - self._held_e) > limit:
+            return False
+        if (self._held_rear is not None
+                and abs(rear - self._held_rear) > limit):
+            return False
+        return True
+
+    def _last_kappa(self, reference_x: float) -> float | None:
+        """Curvature of the model the new fit should stay continuous with."""
+        center = self._center
+        if center is not None:
+            d1 = float(np.polyval(np.polyder(center), reference_x))
+            return float(2.0 * center[0] / (1.0 + d1 * d1) ** 1.5)
+        return self._held_kappa
+
     def _fit(self, left_pts, right_pts, stats: dict, now: float,
              prior: np.ndarray | None = None,
              mask: np.ndarray | None = None,
@@ -736,14 +767,73 @@ class LaneDetector:
         if right is not None:
             right_coeff, right_rms = _robust_polyfit(right[:, 0], right[:, 1])
 
-        width_est = self.lane_width
+        old_kappa = self._last_kappa(self.reference_x)
         both = left_coeff is not None and right_coeff is not None
+        mark = stats.get("mark") or {}
+        # Fine sampling along the fitted lines when the mask is available; the
+        # row tracker's tally is the fallback for callers without one.
+        # 6.5-16 m spans a whole dash cycle, which is what the fill has to see.
+        left_cover = self._line_cover(left_coeff, mask, yellow, 6.5, 16.0) \
+            if mask is not None else None
+        right_cover = self._line_cover(right_coeff, mask, yellow, 6.5, 16.0) \
+            if mask is not None else None
+        if left_cover is None and mark.get("left"):
+            left_cover = (int(stats.get("rows") or 0), mark["left"][0], mark["left"][1])
+        if right_cover is None and mark.get("right"):
+            right_cover = (int(stats.get("rows") or 0), mark["right"][0], mark["right"][1])
+        left_style, left_color, left_cover_v = self._mark_kind(
+            left_cover, self._mark_hist["left"])
+        right_style, right_color, right_cover_v = self._mark_kind(
+            right_cover, self._mark_hist["right"])
+        yellow_left = left_color == "yellow"
+        yellow_right = right_color == "yellow"
+        # The ego detector is anchored to the right lane. On the first bend
+        # the car can point left of the tangent: the yellow centre line then
+        # appears on the *right* of the image/BEV even though the car is still
+        # in the right lane. Averaging the left-lane outer white line with the
+        # yellow line used to produce a valid-looking left-lane model, which
+        # then dragged the reconstruction across. Anchor instead to the yellow
+        # line and place the ego centre on the correct side of it.
+        ego = abs(self.initial_offset) < 1e-6
+        held_lane = self._lane_index
+        width_est = self.lane_width
+        use_both = both
+        anchored = False
         if both:
             center = 0.5 * (left_coeff + right_coeff)
             width_est = float(np.polyval(left_coeff, self.reference_x)
                               - np.polyval(right_coeff, self.reference_x))
             residual = 0.5 * (left_rms + right_rms)
-            conf = self._confidence(stats, width_est, residual, both=True)
+            # The two-line average is right on a straight. At a bend the
+            # tracker can pair the yellow centre line with the *adjacent*
+            # lane's white edge (or swap their labels), and averaging then
+            # invents a lane. If the yellow is on the wrong side of the held
+            # lane, or both lines are yellow, fall back to the centre line
+            # alone and place the ego centre on the held-lane side of it.
+            consistent = (
+                (held_lane == 0 and yellow_left and not yellow_right)
+                or (held_lane == 1 and yellow_right and not yellow_left))
+            if ego and not consistent and (yellow_left or yellow_right):
+                if yellow_left and yellow_right:
+                    line = (left_coeff if left_cover_v >= right_cover_v
+                            else right_coeff)
+                    residual = (left_rms if line is left_coeff else right_rms)
+                elif yellow_left:
+                    line = left_coeff
+                    residual = left_rms
+                else:
+                    line = right_coeff
+                    residual = right_rms
+                center = line.copy()
+                d1_line = float(np.polyval(np.polyder(line), self.reference_x))
+                psi_line = math.atan(d1_line)
+                vertical = ((self.lane_width / 2.0)
+                            / max(math.cos(psi_line), 0.5)
+                            + self.line_bias)
+                center[-1] += (-vertical if held_lane == 0 else vertical)
+                use_both = False
+                anchored = True
+            conf = self._confidence(stats, width_est, residual, both=use_both)
         elif left_coeff is not None or right_coeff is not None:
             line = left_coeff if left_coeff is not None else right_coeff
             d1_line = float(np.polyval(np.polyder(line), self.reference_x))
@@ -752,7 +842,15 @@ class LaneDetector:
             # vertical offset at the reference distance.
             vertical = ((self.lane_width / 2.0) / max(math.cos(psi_line), 0.5)
                         + self.line_bias)
-            if prior is not None:
+            line_color = right_color if line is right_coeff else left_color
+            if ego and line_color == "yellow":
+                # Only the centre line is visible. It is a lane boundary, so
+                # place the ego centre on the held-lane side of it instead of
+                # trusting the tracker's left/right label, which swaps at a
+                # bend.
+                side = -1.0 if held_lane == 0 else 1.0
+                anchored = True
+            elif prior is not None:
                 # Which side is this line on relative to the tracked centre?
                 # This is more reliable than the row tracker's label and works
                 # after a cold start with a large heading/offset error.
@@ -782,16 +880,22 @@ class LaneDetector:
         # reliable model; the pipeline then keeps the old lane (or stops)
         # instead of driving across. This is deliberately gated on `_center is
         # None`: normal frame-to-frame noise has no jump limit.
-        if self._center is None:
+        if (self._center is None and self._held_e is not None
+                and not anchored and not both):
+            # After a loss, a lone white line is ambiguous: it may be the
+            # adjacent lane's outer edge. Do not restart on it; wait for the
+            # yellow centre line or both boundaries.
+            return self._memory_only(now, {
+                "reason": "no_yellow_reacquire", **stats})
+        if self._center is None and not anchored:
             raw_e = float(np.polyval(center, self.reference_x))
             raw_rear = _rear_offset(raw_e, psi, kappa, self.reference_x)
-            if (self._held_rear is not None and self._held_t is not None
-                    and now - self._held_t <= self.assignment_memory_s
-                    and abs(raw_rear - self._held_rear)
-                    > self.reassign_max_jump_m):
+            if not self._reassign_ok(raw_e, raw_rear, now):
+                jump = (raw_e - self._held_e if self._held_e is not None
+                        else raw_rear - (self._held_rear or 0.0))
                 return self._memory_only(now, {
                     "reason": "reassign_jump",
-                    "jump": round(raw_rear - self._held_rear, 3), **stats})
+                    "jump": round(jump, 3), **stats})
 
         if (self._center is not None and self._last_valid_t is not None
                 and now - self._last_valid_t < 0.3):
@@ -807,28 +911,28 @@ class LaneDetector:
         d2 = float(2.0 * center[0])
         psi = math.atan(d1)
         kappa = d2 / (1.0 + d1 * d1) ** 1.5
+        # A short 2.7 m line fit cannot pin curvature on a 15 m bend: the
+        # quadratic coefficient swings by more than the real 0.066 1/m from
+        # frame to frame. That made the BEV line visibly kink and eventually
+        # stop the car. Limit how fast curvature may change, then rebuild the
+        # centre polynomial so e and psi are untouched.
+        if old_kappa is not None:
+            limit = 0.02
+            kappa = clamp(kappa, old_kappa - limit, old_kappa + limit)
+            d1 = math.tan(psi)
+            a = 0.5 * kappa * (1.0 + d1 * d1) ** 1.5
+            b = d1 - 2.0 * a * self.reference_x
+            c = e - a * self.reference_x ** 2 - b * self.reference_x
+            center = np.array([a, b, c], dtype=np.float64)
+            self._center = center
         rear = _rear_offset(e, psi, kappa, self.reference_x)
         self._held_rear = rear
+        self._held_e = e
+        self._held_kappa = kappa
         self._held_t = now
         if both and abs(rear) > 1.5:
             conf *= 0.5
-        mark = stats.get("mark") or {}
-        # Fine sampling along the fitted lines when the mask is available; the
-        # row tracker's tally is the fallback for callers without one.
-        # 6.5-16 m spans a whole dash cycle, which is what the fill has to see.
-        left_cover = self._line_cover(left_coeff, mask, yellow, 6.5, 16.0) \
-            if mask is not None else None
-        right_cover = self._line_cover(right_coeff, mask, yellow, 6.5, 16.0) \
-            if mask is not None else None
-        if left_cover is None and mark.get("left"):
-            left_cover = (int(stats.get("rows") or 0), mark["left"][0], mark["left"][1])
-        if right_cover is None and mark.get("right"):
-            right_cover = (int(stats.get("rows") or 0), mark["right"][0], mark["right"][1])
-        left_style, left_color, left_cover_v = self._mark_kind(
-            left_cover, self._mark_hist["left"])
-        right_style, right_color, right_cover_v = self._mark_kind(
-            right_cover, self._mark_hist["right"])
-        if abs(kappa) <= self.lane_index_kappa_max:
+        if abs(kappa) <= self.lane_index_kappa_max and not anchored:
             self._update_lane_index(left_color, right_color)
 
         obs = LaneObservation(
